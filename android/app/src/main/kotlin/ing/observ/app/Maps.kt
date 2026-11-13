@@ -39,7 +39,10 @@ fun MapLibreView(
         // Draw into a TextureView. The default SurfaceView sits in its own
         // window layer, so it ignores the alpha of navigation transitions:
         // the map would cover the outgoing screen at once on the way in and
-        // linger over the incoming one on the way out.
+        // linger over the incoming one on the way out. Every map here sits on
+        // a navigation destination, so all of them need it. The cost is an
+        // extra GPU copy per frame and more buffer memory, which can make
+        // panning and zooming less smooth on low-end devices.
         val options = MapLibreMapOptions.createFromAttributes(context).textureMode(true)
         MapView(context, options).apply {
             onCreate(Bundle())
