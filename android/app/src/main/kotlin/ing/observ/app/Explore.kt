@@ -181,6 +181,8 @@ private fun ExploreMap(core: Core, navigation: NavHostController) {
     val view = core.view
     var visible by remember { mutableStateOf<Bbox?>(null) }
     val shown = remember { arrayOf<List<OccurrenceView>?>(null) }
+    // Saved with the map's own camera, so a restored map keeps its framing.
+    var framed by rememberSaveable { mutableStateOf(false) }
     val byMarker = remember { mutableMapOf<Long, String>() }
     Box(Modifier.fillMaxSize()) {
         MapLibreView(
@@ -200,7 +202,6 @@ private fun ExploreMap(core: Core, navigation: NavHostController) {
             },
             update = { map ->
                 if (shown[0] != view.explore) {
-                    val first = shown[0] == null
                     shown[0] = view.explore
                     map.clear()
                     byMarker.clear()
@@ -217,13 +218,13 @@ private fun ExploreMap(core: Core, navigation: NavHostController) {
                         byMarker[marker.id] = occurrence.uri
                     }
                     // Frame the results the first time there are some.
-                    if (first && points.size > 1) {
+                    if (!framed && points.size > 1) {
                         val bounds = LatLngBounds.Builder().includes(points).build()
                         map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, 96))
-                    } else if (first && points.size == 1) {
+                        framed = true
+                    } else if (!framed && points.size == 1) {
                         map.moveCamera(CameraUpdateFactory.newLatLngZoom(points[0], 10.0))
-                    } else if (first) {
-                        shown[0] = null
+                        framed = true
                     }
                 }
             },

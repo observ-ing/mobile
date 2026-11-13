@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -561,7 +562,8 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
 @Composable
 fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
     val draft = core.view.drafts.firstOrNull { it.id == draftId }
-    var center by remember { mutableStateOf<LatLng?>(null) }
+    // Saved so a recreated map keeps the camera the user moved it to.
+    var center by rememberSaveable { mutableStateOf<LatLng?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -591,7 +593,7 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                 onReady = { map ->
                     val latitude = draft?.latitude
                     val longitude = draft?.longitude
-                    if (latitude != null && longitude != null) {
+                    if (center == null && latitude != null && longitude != null) {
                         map.moveCamera(
                             CameraUpdateFactory.newLatLngZoom(LatLng(latitude, longitude), 14.0),
                         )

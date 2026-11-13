@@ -5,6 +5,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -22,8 +24,30 @@ fun mapStyle(dark: Boolean): String {
 }
 
 /**
+ * A map's camera and settings, saved from its live view when the screen
+ * is saved, as for a rotation or a switch to another tab.
+ */
+private class MapState(val restored: Bundle) {
+    lateinit var view: MapView
+
+    /**
+     * Taken just before the view is destroyed, since a destroyed view no
+     * longer knows its camera and the screen may be saved after that.
+     */
+    var final: Bundle? = null
+
+    fun save(): Bundle = final ?: Bundle().also { view.onSaveInstanceState(it) }
+
+    companion object {
+        val saver = Saver<MapState, Bundle>(save = { it.save() }, restore = { MapState(it) })
+    }
+}
+
+/**
  * A MapLibre map that follows the composition's lifecycle. [onReady] runs
  * once with the loaded map; [update] runs on every recomposition after that.
+ * The map keeps its camera when its screen is recreated, so [onReady] should
+ * not move the camera on a map that has already been shown.
  */
 @Composable
 fun MapLibreView(
@@ -35,6 +59,7 @@ fun MapLibreView(
     val dark = isSystemInDarkTheme()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val holder = remember { arrayOfNulls<MapLibreMap>(1) }
+    val state = rememberSaveable(saver = MapState.saver) { MapState(Bundle()) }
     val mapView = remember {
         // Draw into a TextureView. The default SurfaceView sits in its own
         // window layer, so it ignores the alpha of navigation transitions:
@@ -45,7 +70,8 @@ fun MapLibreView(
         // panning and zooming less smooth on low-end devices.
         val options = MapLibreMapOptions.createFromAttributes(context).textureMode(true)
         MapView(context, options).apply {
-            onCreate(Bundle())
+            state.view = this
+            onCreate(state.restored)
             getMapAsync { map ->
                 map.setStyle(mapStyle(dark)) {
                     holder[0] = map
@@ -57,7 +83,12 @@ fun MapLibreView(
     // Destroy the map only when it leaves composition. Compose disposes
     // effects in the reverse of the order they were created, so the
     // lifecycle effect below has already stopped the map by then.
-    DisposableEffect(Unit) { onDispose { mapView.onDestroy() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            state.final = state.save()
+            mapView.onDestroy()
+        }
+    }
     // A new lifecycle owner stops the map under the old one and starts it
     // again under the new one, keeping the same MapView.
     DisposableEffect(lifecycle) {
