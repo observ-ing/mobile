@@ -2,7 +2,6 @@ package ing.observ.app
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +62,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.navigation.NavHostController
+import androidx.photopicker.activity.PickMultipleVisualMedia
+import androidx.photopicker.activity.PickVisualMedia
+import androidx.photopicker.activity.PickVisualMediaRequest
 import ing.observ.app.types.DraftStatus
 import ing.observ.app.types.DraftView
 import ing.observ.app.types.Event
@@ -102,7 +104,7 @@ fun rememberPhotoSources(core: Core, onPhotos: (List<NewPhoto>, fromCamera: Bool
         if (taken && file != null) save(listOf(Uri.fromFile(file)), true)
     }
     val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(10),
+        PickMultipleVisualMedia(10),
     ) { uris -> save(uris, false) }
     return PhotoSources(
         takePhoto = {
@@ -110,7 +112,14 @@ fun rememberPhotoSources(core: Core, onPhotos: (List<NewPhoto>, fromCamera: Bool
             camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
         },
         choosePhotos = {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            // The picker strips photo location metadata unless the app asks
+            // for it, and the user allows it when the picker asks.
+            picker.launch(
+                PickVisualMediaRequest.Builder()
+                    .setMediaType(PickVisualMedia.ImageOnly)
+                    .setLocationMetadataAccessRequested(true)
+                    .build(),
+            )
         },
     )
 }

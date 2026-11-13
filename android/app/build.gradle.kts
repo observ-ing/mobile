@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.androidx.compose.icons)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.androidx.photopicker.activity)
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
     implementation(libs.maplibre)
