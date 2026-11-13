@@ -70,6 +70,13 @@ fun MapLibreView(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            // The map can leave composition while its screen is still
+            // started, as when Explore switches to its list. Only onStop
+            // releases what onStart took hold of, so bring the map down
+            // step by step rather than destroying it outright.
+            val state = lifecycle.currentState
+            if (state.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
+            if (state.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
             mapView.onDestroy()
         }
     }
