@@ -1,0 +1,865 @@
+//! The app: every decision the two shells share. The shells render the
+//! [`ViewModel`], send [`Event`]s, and carry out [`Effect`]s.
+
+use crux_core::{
+    App, Command,
+    macros::effect,
+    render::{RenderOperation, render},
+};
+use crux_http::{HttpError, HttpRequest};
+use crux_kv::{KeyValueOperation, command::KeyValue};
+use facet::Facet;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    api::{self, MeResponse, Occurrence, OccurrenceList, TaxaResponse},
+    capabilities::{
+        FileOperation, FileResult, Fix, LocationOperation, current_location, file_request,
+    },
+    model::{Bbox, Draft, DraftStatus, Filters, NewPhoto, RemoteImage, TaxonPick, User},
+};
+
+pub const DRAFTS_KEY: &str = "drafts";
+pub const EXPLORE_CACHE_KEY: &str = "explore_cache";
+/// How many explore results are saved for viewing offline.
+const CACHED_OCCURRENCES: usize = 200;
+
+type Http = crux_http::Http<Effect, Event>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApiError {
+    /// The session token is missing, expired, or revoked.
+    Unauthorized,
+    /// No answer from the server.
+    Network(String),
+    /// The server answered with an error.
+    Server(String),
+}
+
+impl ApiError {
+    fn message(&self) -> String {
+        match self {
+            Self::Unauthorized => "Sign in again to continue.".into(),
+            Self::Network(_) => "Can't reach observ.ing.".into(),
+            Self::Server(message) => message.clone(),
+        }
+    }
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+#[derive(Facet, Serialize, Deserialize, Debug)]
+#[repr(C)]
+pub enum Event {
+    /// Sent once at launch with the stored session token, if any.
+    Started {
+        token: Option<String>,
+        online: bool,
+        base_url: Option<String>,
+    },
+    ConnectivityChanged {
+        online: bool,
+    },
+    SignedIn {
+        token: String,
+    },
+    SignedOut,
+
+    /// Start a new occurrence from photos the shell has saved. `now` is the
+    /// current time, ISO 8601 with offset, used when no photo is dated.
+    NewDraft {
+        id: String,
+        now: String,
+        photos: Vec<NewPhoto>,
+        use_device_location: bool,
+    },
+    /// Start editing an occurrence that is in the explore list or the
+    /// user's own list.
+    EditOccurrence {
+        id: String,
+        uri: String,
+    },
+    AddPhotos {
+        id: String,
+        photos: Vec<NewPhoto>,
+    },
+    RemovePhoto {
+        id: String,
+        path: String,
+    },
+    RemoveRetainedImage {
+        id: String,
+        cid: String,
+    },
+    SetRemarks {
+        id: String,
+        remarks: String,
+    },
+    SetEventDate {
+        id: String,
+        date: Option<String>,
+    },
+    SetLocation {
+        id: String,
+        latitude: f64,
+        longitude: f64,
+        uncertainty_meters: Option<i32>,
+    },
+    UseDeviceLocation {
+        id: String,
+    },
+    SetTaxon {
+        id: String,
+        taxon: Option<TaxonPick>,
+    },
+    /// Queue the draft for upload.
+    SubmitDraft {
+        id: String,
+    },
+    DeleteDraft {
+        id: String,
+    },
+    SyncNow,
+
+    SetFilters(Filters),
+    /// Search a map area, or `None` to go back to the unbounded feed.
+    SearchArea(Option<Bbox>),
+    RefreshExplore,
+    LoadMoreExplore,
+    LoadMine,
+    SearchTaxa {
+        query: String,
+    },
+
+    #[serde(skip)]
+    #[facet(skip)]
+    DraftsLoaded(Option<Vec<u8>>),
+    #[serde(skip)]
+    #[facet(skip)]
+    ExploreCacheLoaded(Option<Vec<u8>>),
+    #[serde(skip)]
+    #[facet(skip)]
+    GotUser(#[facet(opaque)] ApiResult<MeResponse>),
+    #[serde(skip)]
+    #[facet(skip)]
+    GotExplore {
+        generation: u32,
+        append: bool,
+        #[facet(opaque)]
+        result: ApiResult<OccurrenceList>,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    GotMine(#[facet(opaque)] ApiResult<OccurrenceList>),
+    #[serde(skip)]
+    #[facet(skip)]
+    GotTaxa {
+        query: String,
+        #[facet(opaque)]
+        result: ApiResult<TaxaResponse>,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    GotLocation {
+        id: String,
+        fix: Option<Fix>,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    Submitted {
+        id: String,
+        result: FileResult,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    Stored,
+}
+
+#[effect(facet_typegen)]
+#[derive(Debug)]
+pub enum Effect {
+    Render(RenderOperation),
+    Http(HttpRequest),
+    KeyValue(KeyValueOperation),
+    Location(LocationOperation),
+    File(FileOperation),
+}
+
+#[derive(Default, Debug)]
+pub struct Model {
+    pub base_url: String,
+    pub token: Option<String>,
+    pub user: Option<User>,
+    pub online: bool,
+    pub drafts: Vec<Draft>,
+    pub filters: Filters,
+    pub area: Option<Bbox>,
+    pub explore: Vec<Occurrence>,
+    pub cursor: Option<String>,
+    pub explore_loading: bool,
+    pub explore_error: Option<String>,
+    pub explore_from_cache: bool,
+    /// A fresh load has succeeded this session, so the saved list is stale.
+    pub explore_loaded: bool,
+    /// Bumped on every reload so answers to superseded requests are dropped.
+    pub explore_generation: u32,
+    pub mine: Vec<Occurrence>,
+    pub taxon_query: String,
+    pub taxon_results: Vec<TaxonPick>,
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DraftView {
+    pub id: String,
+    pub is_edit: bool,
+    pub photos: Vec<String>,
+    pub retained_images: Vec<RemoteImage>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub uncertainty_meters: Option<i32>,
+    pub event_date: Option<String>,
+    pub remarks: String,
+    pub taxon: Option<TaxonPick>,
+    pub status: DraftStatus,
+    pub can_submit: bool,
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct OccurrenceView {
+    pub uri: String,
+    /// Common name, else scientific name, else "Unidentified".
+    pub title: String,
+    pub scientific_name: Option<String>,
+    pub observer: String,
+    pub event_date: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub remarks: Option<String>,
+    pub thumb_url: Option<String>,
+    pub image_urls: Vec<String>,
+    /// The signed-in user observed it, so it can be edited.
+    pub is_mine: bool,
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ViewModel {
+    pub user: Option<User>,
+    pub signed_in: bool,
+    pub online: bool,
+    pub drafts: Vec<DraftView>,
+    pub explore: Vec<OccurrenceView>,
+    pub explore_loading: bool,
+    pub explore_error: Option<String>,
+    /// The list is what was saved from an earlier session, not a fresh load.
+    pub explore_from_cache: bool,
+    pub can_load_more: bool,
+    pub filters: Filters,
+    pub area: Option<Bbox>,
+    pub mine: Vec<OccurrenceView>,
+    pub taxon_results: Vec<TaxonPick>,
+}
+
+#[derive(Default)]
+pub struct Observing;
+
+fn api_result<T>(result: crux_http::Result<crux_http::Response<T>>) -> ApiResult<T> {
+    match result {
+        Ok(mut response) => response
+            .take_body()
+            .ok_or_else(|| ApiError::Server("Empty response.".into())),
+        Err(HttpError::Http { code: 401, .. }) => Err(ApiError::Unauthorized),
+        Err(HttpError::Http { code, body, .. }) => Err(ApiError::Server(server_message(
+            code,
+            &String::from_utf8_lossy(&body),
+        ))),
+        Err(HttpError::Json(message)) => Err(ApiError::Server(message)),
+        Err(error) => Err(ApiError::Network(error.to_string())),
+    }
+}
+
+/// The `error` field of the server's JSON error body, else a generic message.
+fn server_message(status: u16, body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("Server error {status}."))
+}
+
+fn absolute(base: &str, url: &str) -> String {
+    if url.starts_with('/') {
+        format!("{base}{url}")
+    } else {
+        url.to_string()
+    }
+}
+
+impl Model {
+    fn get<T, F>(&self, url: String, event: F) -> Command<Effect, Event>
+    where
+        T: DeserializeOwned + Send + 'static,
+        F: FnOnce(ApiResult<T>) -> Event + Send + 'static,
+    {
+        let mut request = Http::get(url);
+        if let Some(token) = &self.token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        request
+            .expect_json::<T>()
+            .build()
+            .map(api_result)
+            .then_send(event)
+    }
+
+    fn fetch_user(&self) -> Command<Effect, Event> {
+        self.get(format!("{}/oauth/me", self.base_url), Event::GotUser)
+    }
+
+    fn persist_drafts(&self) -> Command<Effect, Event> {
+        let bytes = serde_json::to_vec(&self.drafts).unwrap_or_default();
+        KeyValue::set(DRAFTS_KEY, bytes).then_send(|_| Event::Stored)
+    }
+
+    fn delete_photos(photo_paths: Vec<String>) -> Command<Effect, Event> {
+        if photo_paths.is_empty() {
+            return Command::done();
+        }
+        file_request(FileOperation::Delete { photo_paths }).then_send(|_| Event::Stored)
+    }
+
+    fn sign_out(&mut self) {
+        self.token = None;
+        self.user = None;
+        self.mine.clear();
+    }
+
+    /// Change a draft that is not mid-upload, then save.
+    fn edit(&mut self, id: &str, change: impl FnOnce(&mut Draft)) -> Command<Effect, Event> {
+        let Some(draft) = self
+            .drafts
+            .iter_mut()
+            .find(|d| d.id == id && d.status != DraftStatus::Uploading)
+        else {
+            return Command::done();
+        };
+        change(draft);
+        draft.status = DraftStatus::Editing;
+        Command::all([self.persist_drafts(), render()])
+    }
+
+    /// Start uploading the next queued draft, if the device is online and
+    /// signed in and nothing is uploading. One at a time keeps memory use
+    /// down and keeps occurrences in the order they were queued.
+    fn sync(&mut self) -> Command<Effect, Event> {
+        let Some(token) = self.token.clone() else {
+            return Command::done();
+        };
+        if !self.online
+            || self
+                .drafts
+                .iter()
+                .any(|d| d.status == DraftStatus::Uploading)
+        {
+            return Command::done();
+        }
+        let url = format!("{}/api/occurrences", self.base_url);
+        let Some(draft) = self
+            .drafts
+            .iter_mut()
+            .find(|d| d.status == DraftStatus::Queued)
+        else {
+            return Command::done();
+        };
+        let Some(json) = api::occurrence_body(draft) else {
+            draft.status = DraftStatus::Editing;
+            return Command::done();
+        };
+        draft.status = DraftStatus::Uploading;
+        let id = draft.id.clone();
+        let method = if draft.remote_uri.is_some() {
+            "PUT"
+        } else {
+            "POST"
+        };
+        file_request(FileOperation::Submit {
+            method: method.into(),
+            url,
+            token,
+            json,
+            photo_paths: draft.photos.clone(),
+        })
+        .then_send(move |result| Event::Submitted { id, result })
+    }
+
+    /// Load explore from the top: the map area if one is set, else the feed.
+    fn reload_explore(&mut self) -> Command<Effect, Event> {
+        self.explore_generation += 1;
+        self.explore_error = None;
+        if !self.online {
+            self.explore_loading = false;
+            return render();
+        }
+        self.explore_loading = true;
+        let url = match &self.area {
+            Some(area) => api::bbox_url(&self.base_url, area),
+            None => api::explore_url(&self.base_url, &self.filters, None),
+        };
+        let generation = self.explore_generation;
+        let fetch = self.get(url, move |result| Event::GotExplore {
+            generation,
+            append: false,
+            result,
+        });
+        Command::all([fetch, render()])
+    }
+
+    fn occurrence_view(&self, occurrence: &Occurrence) -> OccurrenceView {
+        let taxonomy = occurrence.effective_taxonomy.as_ref();
+        let scientific_name = taxonomy
+            .map(|t| t.scientific_name.clone())
+            .or_else(|| occurrence.community_id.clone());
+        let image_urls: Vec<String> = occurrence
+            .images
+            .iter()
+            .map(|i| absolute(&self.base_url, &i.url))
+            .collect();
+        let observer = &occurrence.observer;
+        OccurrenceView {
+            uri: occurrence.uri.clone(),
+            title: taxonomy
+                .and_then(|t| t.vernacular_name.clone())
+                .or_else(|| scientific_name.clone())
+                .unwrap_or_else(|| "Unidentified".into()),
+            scientific_name,
+            observer: observer
+                .display_name
+                .clone()
+                .or_else(|| observer.handle.clone())
+                .unwrap_or_else(|| observer.did.clone()),
+            event_date: occurrence.event_date.clone(),
+            latitude: occurrence.location.as_ref().map(|l| l.latitude),
+            longitude: occurrence.location.as_ref().map(|l| l.longitude),
+            remarks: occurrence.occurrence_remarks.clone(),
+            thumb_url: image_urls
+                .first()
+                .map(|u| u.replacen("/media/blob/", "/media/thumb/", 1)),
+            image_urls,
+            is_mine: self.user.as_ref().is_some_and(|u| u.did == observer.did),
+        }
+    }
+}
+
+impl App for Observing {
+    type Event = Event;
+    type Model = Model;
+    type ViewModel = ViewModel;
+    type Effect = Effect;
+
+    #[allow(clippy::too_many_lines)]
+    fn update(&self, event: Event, model: &mut Model) -> Command<Effect, Event> {
+        match event {
+            Event::Started {
+                token,
+                online,
+                base_url,
+            } => {
+                model.base_url = base_url.unwrap_or_else(|| api::DEFAULT_BASE_URL.into());
+                model.token = token;
+                model.online = online;
+                let mut commands = vec![
+                    KeyValue::get(DRAFTS_KEY).then_send(|r| Event::DraftsLoaded(r.ok().flatten())),
+                    KeyValue::get(EXPLORE_CACHE_KEY)
+                        .then_send(|r| Event::ExploreCacheLoaded(r.ok().flatten())),
+                    model.reload_explore(),
+                ];
+                if online && model.token.is_some() {
+                    commands.push(model.fetch_user());
+                }
+                Command::all(commands)
+            }
+            Event::ConnectivityChanged { online } => {
+                model.online = online;
+                if !online {
+                    return render();
+                }
+                let mut commands = vec![model.sync(), render()];
+                if model.token.is_some() && model.user.is_none() {
+                    commands.push(model.fetch_user());
+                }
+                if !model.explore_loaded {
+                    commands.push(model.reload_explore());
+                }
+                commands.push(model.persist_drafts());
+                Command::all(commands)
+            }
+            Event::SignedIn { token } => {
+                model.token = Some(token);
+                Command::all([model.fetch_user(), model.sync(), render()])
+            }
+            Event::SignedOut => {
+                let logout = match (&model.token, model.online) {
+                    (Some(token), true) => Http::post(format!("{}/oauth/logout", model.base_url))
+                        .header("authorization", format!("Bearer {token}"))
+                        .build()
+                        .then_send(|_| Event::Stored),
+                    _ => Command::done(),
+                };
+                model.sign_out();
+                Command::all([logout, render()])
+            }
+
+            Event::NewDraft {
+                id,
+                now,
+                photos,
+                use_device_location,
+            } => {
+                let located = photos
+                    .iter()
+                    .find_map(|p| Some((p.latitude?, p.longitude?)));
+                let event_date = photos
+                    .iter()
+                    .find_map(|p| p.taken_at.clone())
+                    .unwrap_or(now);
+                model.drafts.push(Draft {
+                    id: id.clone(),
+                    remote_uri: None,
+                    photos: photos.into_iter().map(|p| p.path).collect(),
+                    retained_images: vec![],
+                    latitude: located.map(|l| l.0),
+                    longitude: located.map(|l| l.1),
+                    uncertainty_meters: None,
+                    event_date: Some(event_date),
+                    remarks: String::new(),
+                    taxon: None,
+                    status: DraftStatus::Editing,
+                    passthrough: Default::default(),
+                });
+                let locate = if located.is_none() && use_device_location {
+                    current_location().then_send(move |fix| Event::GotLocation { id, fix })
+                } else {
+                    Command::done()
+                };
+                Command::all([locate, model.persist_drafts(), render()])
+            }
+            Event::EditOccurrence { id, uri } => {
+                let Some(occurrence) = model
+                    .mine
+                    .iter()
+                    .chain(&model.explore)
+                    .find(|o| o.uri == uri)
+                else {
+                    return Command::done();
+                };
+                let draft = occurrence.to_draft(id);
+                model.drafts.retain(|d| {
+                    d.remote_uri.as_deref() != Some(&uri) || d.status == DraftStatus::Uploading
+                });
+                model.drafts.push(draft);
+                Command::all([model.persist_drafts(), render()])
+            }
+            Event::AddPhotos { id, photos } => model.edit(&id, |draft| {
+                draft.photos.extend(photos.into_iter().map(|p| p.path));
+            }),
+            Event::RemovePhoto { id, path } => {
+                let removed = path.clone();
+                let edit = model.edit(&id, |draft| draft.photos.retain(|p| *p != path));
+                Command::all([edit, Model::delete_photos(vec![removed])])
+            }
+            Event::RemoveRetainedImage { id, cid } => model.edit(&id, |draft| {
+                draft.retained_images.retain(|i| i.cid != cid);
+            }),
+            Event::SetRemarks { id, remarks } => model.edit(&id, |draft| draft.remarks = remarks),
+            Event::SetEventDate { id, date } => model.edit(&id, |draft| draft.event_date = date),
+            Event::SetLocation {
+                id,
+                latitude,
+                longitude,
+                uncertainty_meters,
+            } => model.edit(&id, |draft| {
+                draft.latitude = Some(latitude);
+                draft.longitude = Some(longitude);
+                draft.uncertainty_meters = uncertainty_meters;
+            }),
+            Event::UseDeviceLocation { id } => {
+                current_location().then_send(move |fix| Event::GotLocation { id, fix })
+            }
+            Event::GotLocation { id, fix } => {
+                let Some(fix) = fix else {
+                    return Command::done();
+                };
+                model.edit(&id, |draft| {
+                    draft.latitude = Some(fix.latitude);
+                    draft.longitude = Some(fix.longitude);
+                    draft.uncertainty_meters = fix.accuracy_meters;
+                })
+            }
+            Event::SetTaxon { id, taxon } => model.edit(&id, |draft| draft.taxon = taxon),
+            Event::SubmitDraft { id } => {
+                let Some(draft) = model.drafts.iter_mut().find(|d| d.id == id) else {
+                    return Command::done();
+                };
+                if !draft.can_submit() || draft.status == DraftStatus::Uploading {
+                    return Command::done();
+                }
+                draft.status = DraftStatus::Queued;
+                let sync = model.sync();
+                Command::all([sync, model.persist_drafts(), render()])
+            }
+            Event::DeleteDraft { id } => {
+                let Some(index) = model
+                    .drafts
+                    .iter()
+                    .position(|d| d.id == id && d.status != DraftStatus::Uploading)
+                else {
+                    return Command::done();
+                };
+                let draft = model.drafts.remove(index);
+                Command::all([
+                    Model::delete_photos(draft.photos),
+                    model.persist_drafts(),
+                    render(),
+                ])
+            }
+            Event::SyncNow => {
+                let sync = model.sync();
+                Command::all([sync, model.persist_drafts(), render()])
+            }
+            Event::Submitted { id, result } => {
+                let Some(index) = model.drafts.iter().position(|d| d.id == id) else {
+                    return Command::done();
+                };
+                let mut commands = vec![];
+                let mut keep_syncing = true;
+                match result {
+                    FileResult::Response { status, .. } if (200..300).contains(&status) => {
+                        let draft = model.drafts.remove(index);
+                        commands.push(Model::delete_photos(draft.photos));
+                    }
+                    FileResult::Response { status: 401, .. } => {
+                        model.drafts[index].status = DraftStatus::Queued;
+                        model.sign_out();
+                    }
+                    FileResult::Response { status, body } => {
+                        model.drafts[index].status =
+                            DraftStatus::Failed(server_message(status, &body));
+                    }
+                    // No answer: leave it queued until the connection is
+                    // back or the user asks, rather than retrying in a loop.
+                    FileResult::Failed { .. } | FileResult::Deleted => {
+                        model.drafts[index].status = DraftStatus::Queued;
+                        keep_syncing = false;
+                    }
+                }
+                if keep_syncing {
+                    commands.push(model.sync());
+                }
+                commands.push(model.persist_drafts());
+                commands.push(render());
+                Command::all(commands)
+            }
+            Event::DraftsLoaded(bytes) => {
+                let Some(mut saved) =
+                    bytes.and_then(|b| serde_json::from_slice::<Vec<Draft>>(&b).ok())
+                else {
+                    return Command::done();
+                };
+                // An upload interrupted by the app closing never reported
+                // back, so it has to be sent again.
+                for draft in &mut saved {
+                    if draft.status == DraftStatus::Uploading {
+                        draft.status = DraftStatus::Queued;
+                    }
+                }
+                saved.retain(|s| !model.drafts.iter().any(|d| d.id == s.id));
+                saved.append(&mut model.drafts);
+                model.drafts = saved;
+                Command::all([model.sync(), render()])
+            }
+
+            Event::GotUser(Ok(MeResponse { user: Some(user) })) => {
+                model.user = Some(user);
+                Command::all([model.sync(), render()])
+            }
+            Event::GotUser(Ok(MeResponse { user: None }) | Err(ApiError::Unauthorized)) => {
+                model.sign_out();
+                render()
+            }
+            // Unreachable server: keep the token and try again when online.
+            Event::GotUser(Err(_)) => Command::done(),
+
+            Event::SetFilters(filters) => {
+                model.filters = filters;
+                model.reload_explore()
+            }
+            Event::SearchArea(area) => {
+                model.area = area;
+                model.reload_explore()
+            }
+            Event::RefreshExplore => model.reload_explore(),
+            Event::LoadMoreExplore => {
+                let Some(cursor) = model.cursor.clone() else {
+                    return Command::done();
+                };
+                if model.explore_loading || model.area.is_some() || !model.online {
+                    return Command::done();
+                }
+                model.explore_loading = true;
+                let url = api::explore_url(&model.base_url, &model.filters, Some(&cursor));
+                let generation = model.explore_generation;
+                let fetch = model.get(url, move |result| Event::GotExplore {
+                    generation,
+                    append: true,
+                    result,
+                });
+                Command::all([fetch, render()])
+            }
+            Event::GotExplore {
+                generation,
+                append,
+                result,
+            } => {
+                if generation != model.explore_generation {
+                    return Command::done();
+                }
+                model.explore_loading = false;
+                let list = match result {
+                    Ok(list) => list,
+                    Err(error) => {
+                        model.explore_error = Some(error.message());
+                        return render();
+                    }
+                };
+                let mut occurrences = list.occurrences;
+                if model.area.is_some() {
+                    occurrences.retain(|o| o.matches(&model.filters));
+                    model.cursor = None;
+                } else {
+                    model.cursor = list.cursor;
+                }
+                if append {
+                    model.explore.append(&mut occurrences);
+                } else {
+                    model.explore = occurrences;
+                }
+                model.explore_loaded = true;
+                model.explore_from_cache = false;
+                let saved = OccurrenceList {
+                    occurrences: model
+                        .explore
+                        .iter()
+                        .take(CACHED_OCCURRENCES)
+                        .cloned()
+                        .collect(),
+                    cursor: None,
+                };
+                let cache = KeyValue::set(
+                    EXPLORE_CACHE_KEY,
+                    serde_json::to_vec(&saved).unwrap_or_default(),
+                )
+                .then_send(|_| Event::Stored);
+                Command::all([cache, render()])
+            }
+            Event::ExploreCacheLoaded(bytes) => {
+                let Some(saved) =
+                    bytes.and_then(|b| serde_json::from_slice::<OccurrenceList>(&b).ok())
+                else {
+                    return Command::done();
+                };
+                if model.explore_loaded {
+                    return Command::done();
+                }
+                model.explore = saved.occurrences;
+                model.explore_from_cache = true;
+                render()
+            }
+            Event::LoadMine => {
+                let Some(user) = &model.user else {
+                    return Command::done();
+                };
+                if !model.online {
+                    return Command::done();
+                }
+                model.get(
+                    api::profile_feed_url(&model.base_url, &user.did),
+                    Event::GotMine,
+                )
+            }
+            Event::GotMine(result) => {
+                if let Ok(list) = result {
+                    model.mine = list.occurrences;
+                }
+                render()
+            }
+            Event::SearchTaxa { query } => {
+                let query = query.trim().to_string();
+                model.taxon_query.clone_from(&query);
+                if query.chars().count() < 2 || !model.online {
+                    model.taxon_results.clear();
+                    return render();
+                }
+                model.get(api::taxa_url(&model.base_url, &query), move |result| {
+                    Event::GotTaxa { query, result }
+                })
+            }
+            Event::GotTaxa { query, result } => {
+                // Answers arrive out of order while the user is typing.
+                if query != model.taxon_query {
+                    return Command::done();
+                }
+                model.taxon_results = result.map(|r| r.results).unwrap_or_default();
+                render()
+            }
+            Event::Stored => Command::done(),
+        }
+    }
+
+    fn view(&self, model: &Model) -> ViewModel {
+        ViewModel {
+            user: model.user.clone(),
+            signed_in: model.token.is_some(),
+            online: model.online,
+            drafts: model
+                .drafts
+                .iter()
+                .map(|d| DraftView {
+                    id: d.id.clone(),
+                    is_edit: d.remote_uri.is_some(),
+                    photos: d.photos.clone(),
+                    retained_images: d
+                        .retained_images
+                        .iter()
+                        .map(|i| RemoteImage {
+                            cid: i.cid.clone(),
+                            url: absolute(&model.base_url, &i.url),
+                        })
+                        .collect(),
+                    latitude: d.latitude,
+                    longitude: d.longitude,
+                    uncertainty_meters: d.uncertainty_meters,
+                    event_date: d.event_date.clone(),
+                    remarks: d.remarks.clone(),
+                    taxon: d.taxon.clone(),
+                    status: d.status.clone(),
+                    can_submit: d.can_submit(),
+                })
+                .collect(),
+            explore: model
+                .explore
+                .iter()
+                .map(|o| model.occurrence_view(o))
+                .collect(),
+            explore_loading: model.explore_loading,
+            explore_error: model.explore_error.clone(),
+            explore_from_cache: model.explore_from_cache,
+            can_load_more: model.cursor.is_some() && model.area.is_none(),
+            filters: model.filters.clone(),
+            area: model.area,
+            mine: model
+                .mine
+                .iter()
+                .map(|o| model.occurrence_view(o))
+                .collect(),
+            taxon_results: model.taxon_results.clone(),
+        }
+    }
+}

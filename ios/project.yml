@@ -1,0 +1,37 @@
+name: Observing
+options:
+  bundleIdPrefix: ing.observ
+packages:
+  Shared:
+    path: ./generated/Shared
+  SharedTypes:
+    path: ./generated/SharedTypes
+  MapLibre:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    from: 6.0.0
+targets:
+  Observing:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Observing
+    dependencies:
+      - package: Shared
+      - package: SharedTypes
+      - package: MapLibre
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: ing.observ.app
+      SWIFT_VERSION: "5.0"
+      TARGETED_DEVICE_FAMILY: "1,2"
+      GENERATE_INFOPLIST_FILE: YES
+      MARKETING_VERSION: "0.1.0"
+      CURRENT_PROJECT_VERSION: "1"
+      INFOPLIST_KEY_CFBundleDisplayName: Observ.ing
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+      INFOPLIST_KEY_NSCameraUsageDescription: Take photos of what you observe.
+      INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Record where you made an observation.
+    scheme:
+      management:
+        shared: true

@@ -1,0 +1,170 @@
+import SharedTypes
+import SwiftUI
+import WebKit
+
+struct AccountView: View {
+    @Environment(Core.self) private var core
+    @State private var handle = ""
+    @State private var authorizeURL: IdentifiedURL?
+    @State private var error: String?
+    @State private var starting = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if core.view.signedIn {
+                    Section {
+                        if let user = core.view.user {
+                            LabeledContent("Signed in as", value: user.displayName ?? user.handle)
+                            LabeledContent("Handle", value: "@\(user.handle)")
+                        } else {
+                            Text("Signed in").foregroundStyle(.secondary)
+                        }
+                    }
+                    Section {
+                        Button("Sign Out", role: .destructive) {
+                            SignInWebView.forgetSession()
+                            core.signOut()
+                        }
+                    } footer: {
+                        Text("Observations on this device that haven't uploaded are kept.")
+                    }
+                } else {
+                    Section {
+                        TextField("alice.bsky.social", text: $handle)
+                            .textContentType(.username)
+                            .keyboardType(.URL)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .onSubmit(signIn)
+                        Button("Sign In", action: signIn)
+                            .disabled(handle.isEmpty || starting || !core.view.online)
+                    } header: {
+                        Text("Atmosphere Handle")
+                    } footer: {
+                        Text(error ?? (core.view.online
+                            ? "You'll approve the sign-in with your account provider."
+                            : "Signing in needs a connection. You can still record observations."))
+                            .foregroundStyle(error == nil ? Color.secondary : Color.red)
+                    }
+                }
+                Section {
+                    LabeledContent("Connection", value: core.view.online ? "Online" : "Offline")
+                    LabeledContent("Not yet uploaded", value: "\(core.view.drafts.count)")
+                }
+            }
+            .navigationTitle("Account")
+            .sheet(item: $authorizeURL) { item in
+                NavigationStack {
+                    SignInWebView(url: item.url, home: core.baseURL) { token in
+                        authorizeURL = nil
+                        core.signedIn(token: token)
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle("Sign In")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { authorizeURL = nil }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ask observ.ing where to send the user to approve the sign-in.
+    private func signIn() {
+        let name = handle.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        guard !name.isEmpty else { return }
+        starting = true
+        error = nil
+        Task {
+            defer { starting = false }
+            var components = URLComponents(
+                url: core.baseURL.appending(path: "oauth/login"), resolvingAgainstBaseURL: false
+            )!
+            components.queryItems = [URLQueryItem(name: "handle", value: name)]
+            do {
+                let (data, response) = try await URLSession.shared.data(from: components.url!)
+                let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                if (response as? HTTPURLResponse)?.statusCode == 200,
+                   let string = body?["url"] as? String, let url = URL(string: string) {
+                    authorizeURL = IdentifiedURL(url: url)
+                } else {
+                    error = body?["error"] as? String ?? "Couldn't start the sign-in."
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct IdentifiedURL: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// Shows the account provider's approval page. observ.ing finishes the
+/// sign-in by setting a `session` cookie and redirecting to its home page;
+/// that cookie's value is the token this app sends as a Bearer header.
+struct SignInWebView: UIViewRepresentable {
+    static let cookieName = "session"
+
+    let url: URL
+    let home: URL
+    let onToken: (String) -> Void
+
+    static func forgetSession() {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.getAllCookies { cookies in
+            for cookie in cookies where cookie.name == cookieName {
+                store.delete(cookie)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let view = WKWebView(frame: .zero)
+        view.navigationDelegate = context.coordinator
+        view.load(URLRequest(url: url))
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let parent: SignInWebView
+        private var done = false
+
+        init(_ parent: SignInWebView) { self.parent = parent }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            check(webView)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!
+        ) {
+            check(webView)
+        }
+
+        /// Once the web view is back on observ.ing, the callback has run.
+        private func check(_ webView: WKWebView) {
+            guard !done, let host = webView.url?.host(), host == parent.home.host() else { return }
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                let session = cookies.first {
+                    $0.name == SignInWebView.cookieName && host.hasSuffix($0.domain.trimmingPrefix("."))
+                }
+                guard let session, !self.done else { return }
+                self.done = true
+                self.parent.onToken(session.value)
+            }
+        }
+    }
+}

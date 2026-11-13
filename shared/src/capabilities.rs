@@ -1,0 +1,96 @@
+//! Capabilities specific to this app: the device's location, and uploads that
+//! include photo files the core never loads into memory.
+
+use std::future::Future;
+
+use crux_core::{Command, Request, capability::Operation, command::RequestBuilder};
+use facet::Facet;
+use serde::{Deserialize, Serialize};
+
+#[derive(Facet, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Fix {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy_meters: Option<i32>,
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub enum LocationOperation {
+    /// Ask for the device's current position, prompting for permission if
+    /// the user has not been asked yet.
+    GetCurrent,
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[repr(C)]
+pub enum LocationResult {
+    Fix(Fix),
+    /// Permission denied, location services off, or no fix in time.
+    Unavailable,
+}
+
+impl Operation for LocationOperation {
+    type Output = LocationResult;
+}
+
+#[must_use]
+pub fn current_location<Effect, Event>()
+-> RequestBuilder<Effect, Event, impl Future<Output = Option<Fix>>>
+where
+    Effect: Send + From<Request<LocationOperation>> + 'static,
+    Event: Send + 'static,
+{
+    Command::request_from_shell(LocationOperation::GetCurrent).map(|result| match result {
+        LocationResult::Fix(fix) => Some(fix),
+        LocationResult::Unavailable => None,
+    })
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub enum FileOperation {
+    /// Send `json` (an object) to `url` with an `Authorization: Bearer` header,
+    /// after adding an `images` array holding each photo in `photo_paths` as
+    /// `{"data": <base64>, "mimeType": <type>}`. With no photos the body is
+    /// sent as given.
+    Submit {
+        method: String,
+        url: String,
+        token: String,
+        json: String,
+        photo_paths: Vec<String>,
+    },
+    /// Delete photo files that no draft refers to any more.
+    Delete { photo_paths: Vec<String> },
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub enum FileResult {
+    /// The server answered, with any status.
+    Response {
+        status: u16,
+        body: String,
+    },
+    /// The request never got an answer (offline, timeout, unreadable photo).
+    Failed {
+        message: String,
+    },
+    Deleted,
+}
+
+impl Operation for FileOperation {
+    type Output = FileResult;
+}
+
+#[must_use]
+pub fn file_request<Effect, Event>(
+    operation: FileOperation,
+) -> RequestBuilder<Effect, Event, impl Future<Output = FileResult>>
+where
+    Effect: Send + From<Request<FileOperation>> + 'static,
+    Event: Send + 'static,
+{
+    Command::request_from_shell(operation)
+}

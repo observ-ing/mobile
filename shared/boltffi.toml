@@ -1,0 +1,25 @@
+[package]
+name = "shared"
+crate = "shared"
+version = "0.1.0"
+
+[targets.apple]
+output = "../ios/generated/Shared"
+
+[targets.apple.swift]
+module_name = "Shared"
+
+[targets.apple.spm]
+package_name = "Shared"
+layout = "ffi-only"
+
+[targets.android]
+output = "../android/generated"
+min_sdk = 28
+
+[targets.android.kotlin]
+package = "ing.observ.app.shared"
+output = "../android/generated/kotlin"
+
+[targets.android.pack]
+output = "../android/generated/jniLibs"

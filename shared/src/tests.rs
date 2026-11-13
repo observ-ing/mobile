@@ -1,0 +1,758 @@
+use std::collections::VecDeque;
+
+use crux_core::{App as _, Command};
+use crux_http::protocol::{HttpResponse, HttpResult};
+use crux_kv::{KeyValueOperation, KeyValueResponse, KeyValueResult, value::Value};
+use serde_json::{Value as Json, json};
+
+use crate::{
+    DRAFTS_KEY, EXPLORE_CACHE_KEY, Effect, Event, Model, Observing, ViewModel,
+    capabilities::{FileOperation, FileResult, Fix, LocationResult},
+    model::{Bbox, DraftStatus, Filters, NewPhoto, TaxonPick},
+};
+
+/// Runs the app the way a shell would: collects the effects each update asks
+/// for and feeds resolved effects' events back in.
+#[derive(Default)]
+struct Shell {
+    app: Observing,
+    model: Model,
+    commands: Vec<Command<Effect, Event>>,
+    effects: VecDeque<Effect>,
+}
+
+impl Shell {
+    fn send(&mut self, event: Event) {
+        let command = self.app.update(event, &mut self.model);
+        self.commands.push(command);
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        loop {
+            let mut events = vec![];
+            for command in &mut self.commands {
+                self.effects.extend(command.effects());
+                events.extend(command.events());
+            }
+            if events.is_empty() {
+                break;
+            }
+            for event in events {
+                let command = self.app.update(event, &mut self.model);
+                self.commands.push(command);
+            }
+        }
+        self.effects.retain(|e| !matches!(e, Effect::Render(_)));
+    }
+
+    fn view(&self) -> ViewModel {
+        self.app.view(&self.model)
+    }
+
+    /// Answer every pending key-value request: reads find nothing, writes
+    /// succeed. Returns the writes as `(key, value)`.
+    fn answer_storage(&mut self) -> Vec<(String, Json)> {
+        let mut writes = vec![];
+        let mut rest = VecDeque::new();
+        while let Some(effect) = self.effects.pop_front() {
+            let Effect::KeyValue(mut request) = effect else {
+                rest.push_back(effect);
+                continue;
+            };
+            let response = match &request.operation {
+                KeyValueOperation::Set { key, value } => {
+                    writes.push((key.clone(), serde_json::from_slice(value).unwrap()));
+                    KeyValueResponse::Set {
+                        previous: Value::None,
+                    }
+                }
+                _ => KeyValueResponse::Get { value: Value::None },
+            };
+            request.resolve(KeyValueResult::Ok { response }).unwrap();
+        }
+        self.effects = rest;
+        self.settle();
+        writes
+    }
+
+    /// Answer the stored value for `key`, leaving other effects pending.
+    fn answer_read(&mut self, key: &str, stored: &Json) {
+        let position = self
+            .effects
+            .iter()
+            .position(|e| {
+                matches!(e, Effect::KeyValue(r)
+                    if matches!(&r.operation, KeyValueOperation::Get { key: k } if k == key))
+            })
+            .unwrap_or_else(|| panic!("no pending read of {key}"));
+        let Some(Effect::KeyValue(mut request)) = self.effects.remove(position) else {
+            unreachable!()
+        };
+        let value = Value::Bytes(serde_json::to_vec(stored).unwrap());
+        request
+            .resolve(KeyValueResult::Ok {
+                response: KeyValueResponse::Get { value },
+            })
+            .unwrap();
+        self.settle();
+    }
+
+    /// The URLs of pending HTTP requests.
+    fn http_urls(&self) -> Vec<String> {
+        self.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Http(r) => Some(r.operation.url.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Answer the pending HTTP request whose URL contains `path`.
+    fn answer_http(&mut self, path: &str, result: HttpResult) {
+        let position = self
+            .effects
+            .iter()
+            .position(|e| matches!(e, Effect::Http(r) if r.operation.url.contains(path)))
+            .unwrap_or_else(|| panic!("no pending request for {path}: {:?}", self.http_urls()));
+        let Some(Effect::Http(mut request)) = self.effects.remove(position) else {
+            unreachable!()
+        };
+        request.resolve(result).unwrap();
+        self.settle();
+    }
+
+    fn answer_json(&mut self, path: &str, body: Json) {
+        self.answer_http(path, HttpResult::Ok(HttpResponse::ok().json(body).build()));
+    }
+
+    fn fail_http(&mut self, path: &str) {
+        let error = crux_http::HttpError::Io("offline".into());
+        self.answer_http(path, HttpResult::Err(error));
+    }
+
+    fn take_location_request(
+        &mut self,
+    ) -> crux_core::Request<crate::capabilities::LocationOperation> {
+        let position = self
+            .effects
+            .iter()
+            .position(|e| matches!(e, Effect::Location(_)))
+            .expect("no pending location request");
+        let Some(Effect::Location(request)) = self.effects.remove(position) else {
+            unreachable!()
+        };
+        request
+    }
+
+    /// The pending upload, if any, as `(operation, request)`.
+    fn take_upload(&mut self) -> Option<crux_core::Request<FileOperation>> {
+        let position = self.effects.iter().position(
+            |e| matches!(e, Effect::File(r) if matches!(r.operation, FileOperation::Submit { .. })),
+        )?;
+        let Some(Effect::File(request)) = self.effects.remove(position) else {
+            unreachable!()
+        };
+        Some(request)
+    }
+
+    fn deleted_files(&self) -> Vec<String> {
+        self.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::File(r) => match &r.operation {
+                    FileOperation::Delete { photo_paths } => Some(photo_paths.clone()),
+                    FileOperation::Submit { .. } => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+}
+
+fn occurrence(uri: &str, name: &str, date: Option<&str>) -> Json {
+    let mut value = json!({
+        "uri": uri,
+        "observer": {"did": "did:plc:me", "handle": "me.test"},
+        "effectiveTaxonomy": {"scientificName": name, "vernacularName": "Coast Live Oak",
+            "rank": "species", "kingdom": "Plantae", "taxonId": "https://www.gbif.org/species/1"},
+        "location": {"latitude": 37.5, "longitude": -122.25, "uncertaintyMeters": 30},
+        "occurrenceRemarks": "on the ridge",
+        "eventRemarks": "foggy",
+        "organismQuantity": "3",
+        "organismQuantityType": "individuals",
+        "externalRecords": [{"uri": "https://www.inaturalist.org/observations/1"}],
+        "images": [{"url": "/media/blob/did:plc:me/bafyone"}],
+        "createdAt": "2026-11-12T00:00:00Z",
+    });
+    if let Some(date) = date {
+        value["eventDate"] = json!(date);
+    }
+    value
+}
+
+fn photo(path: &str) -> NewPhoto {
+    NewPhoto {
+        path: path.into(),
+        latitude: None,
+        longitude: None,
+        taken_at: None,
+    }
+}
+
+fn started(token: Option<&str>, online: bool) -> Shell {
+    let mut shell = Shell::default();
+    shell.send(Event::Started {
+        token: token.map(Into::into),
+        online,
+        base_url: None,
+    });
+    shell
+}
+
+/// A shell that is signed in and online, with startup requests answered.
+fn signed_in() -> Shell {
+    let mut shell = started(Some("tok"), true);
+    shell.answer_storage();
+    shell.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:me", "handle": "me.test"}}),
+    );
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": []}));
+    shell.answer_storage();
+    shell
+}
+
+fn new_located_draft(shell: &mut Shell, id: &str) {
+    shell.send(Event::NewDraft {
+        id: id.into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![NewPhoto {
+            latitude: Some(37.8),
+            longitude: Some(-122.2),
+            taken_at: Some("2026-11-01T09:00:00-08:00".into()),
+            ..photo(&format!("{id}.jpg"))
+        }],
+        use_device_location: false,
+    });
+    shell.answer_storage();
+}
+
+#[test]
+fn startup_checks_the_session_and_loads_explore() {
+    let mut shell = started(Some("tok"), true);
+    let urls = shell.http_urls();
+    assert!(urls.contains(&"https://observ.ing/oauth/me".to_string()));
+    assert!(
+        urls.iter()
+            .any(|u| u.contains("/api/feeds/explore?limit=30"))
+    );
+
+    let Some(Effect::Http(me)) = shell
+        .effects
+        .iter()
+        .find(|e| matches!(e, Effect::Http(r) if r.operation.url.ends_with("/oauth/me")))
+    else {
+        panic!()
+    };
+    let auth = me
+        .operation
+        .headers
+        .iter()
+        .find(|h| h.name == "authorization");
+    assert_eq!(auth.map(|h| h.value.as_str()), Some("Bearer tok"));
+
+    shell.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:me", "handle": "me.test"}}),
+    );
+    assert_eq!(shell.view().user.unwrap().handle, "me.test");
+    assert!(shell.view().signed_in);
+}
+
+#[test]
+fn an_expired_session_signs_out() {
+    let mut shell = started(Some("tok"), true);
+    shell.answer_json("/oauth/me", json!({"user": null}));
+    assert!(!shell.view().signed_in);
+    assert_eq!(shell.model.token, None);
+}
+
+#[test]
+fn a_camera_draft_takes_the_device_location_and_current_time() {
+    let mut shell = started(None, false);
+    shell.answer_storage();
+    shell.send(Event::NewDraft {
+        id: "d1".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![photo("a.jpg")],
+        use_device_location: true,
+    });
+    let mut request = shell.take_location_request();
+    request
+        .resolve(LocationResult::Fix(Fix {
+            latitude: 37.8,
+            longitude: -122.2,
+            accuracy_meters: Some(12),
+        }))
+        .unwrap();
+    shell.settle();
+
+    let draft = &shell.view().drafts[0];
+    assert_eq!(draft.photos, vec!["a.jpg"]);
+    assert_eq!(draft.latitude, Some(37.8));
+    assert_eq!(draft.longitude, Some(-122.2));
+    assert_eq!(draft.uncertainty_meters, Some(12));
+    assert_eq!(
+        draft.event_date.as_deref(),
+        Some("2026-11-12T10:00:00-08:00")
+    );
+    assert_eq!(draft.status, DraftStatus::Editing);
+    assert!(draft.can_submit);
+}
+
+#[test]
+fn an_imported_draft_takes_location_and_time_from_the_photos() {
+    let mut shell = started(None, false);
+    shell.send(Event::NewDraft {
+        id: "d1".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![
+            photo("a.jpg"),
+            NewPhoto {
+                latitude: Some(36.0),
+                longitude: Some(-121.0),
+                taken_at: Some("2026-10-01T08:30:00-07:00".into()),
+                ..photo("b.jpg")
+            },
+        ],
+        use_device_location: true,
+    });
+    assert!(
+        !shell
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::Location(_)))
+    );
+    let draft = &shell.view().drafts[0];
+    assert_eq!(
+        (draft.latitude, draft.longitude),
+        (Some(36.0), Some(-121.0))
+    );
+    assert_eq!(
+        draft.event_date.as_deref(),
+        Some("2026-10-01T08:30:00-07:00")
+    );
+}
+
+#[test]
+fn drafts_are_saved_on_every_change_and_restored_at_launch() {
+    let mut shell = started(None, false);
+    shell.answer_storage();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: "under the oak".into(),
+    });
+    let writes = shell.answer_storage();
+    let (key, saved) = writes.last().unwrap();
+    assert_eq!(key, DRAFTS_KEY);
+    assert_eq!(saved[0]["remarks"], "under the oak");
+
+    let mut relaunched = started(None, false);
+    relaunched.answer_read(DRAFTS_KEY, saved);
+    let draft = &relaunched.view().drafts[0];
+    assert_eq!(draft.remarks, "under the oak");
+    assert_eq!(draft.photos, vec!["d1.jpg"]);
+}
+
+#[test]
+fn a_draft_without_coordinates_cannot_be_queued() {
+    let mut shell = started(None, false);
+    shell.send(Event::NewDraft {
+        id: "d1".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![photo("a.jpg")],
+        use_device_location: false,
+    });
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let draft = &shell.view().drafts[0];
+    assert!(!draft.can_submit);
+    assert_eq!(draft.status, DraftStatus::Editing);
+}
+
+#[test]
+fn a_draft_submitted_offline_waits_then_uploads_when_back_online() {
+    let mut shell = started(Some("tok"), false);
+    shell.answer_storage();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: " under the oak ".into(),
+    });
+    shell.send(Event::SetTaxon {
+        id: "d1".into(),
+        taxon: Some(TaxonPick {
+            scientific_name: "Quercus agrifolia".into(),
+            common_name: None,
+            rank: "species".into(),
+            kingdom: Some("Plantae".into()),
+            taxon_id: Some("https://www.gbif.org/species/1".into()),
+        }),
+    });
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    assert_eq!(shell.view().drafts[0].status, DraftStatus::Queued);
+    assert!(shell.take_upload().is_none());
+
+    shell.send(Event::ConnectivityChanged { online: true });
+    let mut upload = shell.take_upload().expect("upload starts when online");
+    assert_eq!(shell.view().drafts[0].status, DraftStatus::Uploading);
+    let FileOperation::Submit {
+        method,
+        url,
+        token,
+        json,
+        photo_paths,
+    } = upload.operation.clone()
+    else {
+        panic!()
+    };
+    assert_eq!(method, "POST");
+    assert_eq!(url, "https://observ.ing/api/occurrences");
+    assert_eq!(token, "tok");
+    assert_eq!(photo_paths, vec!["d1.jpg"]);
+    let body: Json = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "latitude": 37.8,
+            "longitude": -122.2,
+            "eventDate": "2026-11-01T09:00:00-08:00",
+            "occurrenceRemarks": "under the oak",
+            "scientificName": "Quercus agrifolia",
+            "taxonRank": "species",
+            "kingdom": "Plantae",
+            "taxonId": "https://www.gbif.org/species/1",
+        })
+    );
+
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://x","cid":"c"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    assert!(shell.view().drafts.is_empty());
+    assert_eq!(shell.deleted_files(), vec!["d1.jpg"]);
+    let writes = shell.answer_storage();
+    assert_eq!(writes.last().unwrap(), &(DRAFTS_KEY.to_string(), json!([])));
+}
+
+#[test]
+fn queued_drafts_upload_one_at_a_time() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    new_located_draft(&mut shell, "d2");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    shell.send(Event::SubmitDraft { id: "d2".into() });
+
+    let mut first = shell.take_upload().unwrap();
+    assert!(shell.take_upload().is_none());
+    first
+        .resolve(FileResult::Response {
+            status: 200,
+            body: "{}".into(),
+        })
+        .unwrap();
+    shell.settle();
+    let second = shell.take_upload().expect("next draft uploads");
+    let FileOperation::Submit { photo_paths, .. } = &second.operation else {
+        panic!()
+    };
+    assert_eq!(photo_paths, &vec!["d2.jpg".to_string()]);
+}
+
+#[test]
+fn a_dropped_connection_requeues_the_draft() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Failed {
+            message: "timed out".into(),
+        })
+        .unwrap();
+    shell.settle();
+    assert_eq!(shell.view().drafts[0].status, DraftStatus::Queued);
+    assert!(
+        shell.take_upload().is_none(),
+        "no retry loop while unreachable"
+    );
+
+    shell.send(Event::SyncNow);
+    assert!(shell.take_upload().is_some());
+}
+
+#[test]
+fn a_rejected_draft_is_kept_with_the_servers_reason() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 400,
+            body: r#"{"error":"Invalid latitude"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    let draft = &shell.view().drafts[0];
+    assert_eq!(draft.status, DraftStatus::Failed("Invalid latitude".into()));
+    assert!(shell.deleted_files().is_empty());
+}
+
+#[test]
+fn an_upload_refused_as_unauthorized_signs_out_and_keeps_the_draft_queued() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 401,
+            body: "{}".into(),
+        })
+        .unwrap();
+    shell.settle();
+    assert!(!shell.view().signed_in);
+    assert_eq!(shell.view().drafts[0].status, DraftStatus::Queued);
+}
+
+#[test]
+fn a_draft_left_uploading_at_exit_is_queued_again_at_launch() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let writes = shell.answer_storage();
+    let saved = &writes.last().unwrap().1;
+    assert_eq!(saved[0]["status"], "Uploading");
+
+    let mut relaunched = started(Some("tok"), false);
+    relaunched.answer_read(DRAFTS_KEY, saved);
+    assert_eq!(relaunched.view().drafts[0].status, DraftStatus::Queued);
+}
+
+#[test]
+fn deleting_a_draft_deletes_its_photos() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::DeleteDraft { id: "d1".into() });
+    assert!(shell.view().drafts.is_empty());
+    assert_eq!(shell.deleted_files(), vec!["d1.jpg"]);
+}
+
+#[test]
+fn editing_an_occurrence_sends_back_the_fields_this_app_does_not_edit() {
+    let mut shell = signed_in();
+    shell.send(Event::LoadMine);
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [occurrence("at://me/occ/1", "Quercus agrifolia", Some("2026-11-01"))]}),
+    );
+    assert!(shell.view().mine[0].is_mine);
+
+    shell.send(Event::EditOccurrence {
+        id: "e1".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    let draft = shell.view().drafts[0].clone();
+    assert!(draft.is_edit);
+    assert_eq!(draft.remarks, "on the ridge");
+    assert_eq!(
+        draft.retained_images[0].url,
+        "https://observ.ing/media/blob/did:plc:me/bafyone"
+    );
+
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "moved".into(),
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let upload = shell.take_upload().unwrap();
+    let FileOperation::Submit {
+        method, url, json, ..
+    } = &upload.operation
+    else {
+        panic!()
+    };
+    assert_eq!(method, "PUT");
+    assert_eq!(url, "https://observ.ing/api/occurrences");
+    let body: Json = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "uri": "at://me/occ/1",
+            "latitude": 37.5,
+            "longitude": -122.25,
+            "coordinateUncertaintyInMeters": 30,
+            "eventDate": "2026-11-01",
+            "occurrenceRemarks": "moved",
+            "eventRemarks": "foggy",
+            "organismQuantity": "3",
+            "organismQuantityType": "individuals",
+            "externalRecords": [{"uri": "https://www.inaturalist.org/observations/1"}],
+            "retainedBlobCids": ["bafyone"],
+            "scientificName": "Quercus agrifolia",
+            "taxonRank": "species",
+            "kingdom": "Plantae",
+            "taxonId": "https://www.gbif.org/species/1",
+        })
+    );
+}
+
+#[test]
+fn explore_filters_are_sent_to_the_feed_and_pages_append() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        taxon: Some("Quercus agrifolia".into()),
+        start_date: Some("2026-01-01".into()),
+        end_date: None,
+    }));
+    assert!(shell.view().explore_loading);
+    let url = shell.http_urls().pop().unwrap();
+    assert_eq!(
+        url,
+        "https://observ.ing/api/feeds/explore?limit=30&taxon=Quercus%20agrifolia\
+         &startDate=2026-01-01"
+    );
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None)],
+            "cursor": "c|1"}),
+    );
+    let view = shell.view();
+    assert!(!view.explore_loading);
+    assert!(view.can_load_more);
+    assert_eq!(view.explore[0].title, "Coast Live Oak");
+    assert_eq!(
+        view.explore[0].thumb_url.as_deref(),
+        Some("https://observ.ing/media/thumb/did:plc:me/bafyone")
+    );
+
+    shell.send(Event::LoadMoreExplore);
+    assert!(shell.http_urls().pop().unwrap().ends_with("&cursor=c%7C1"));
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://a/2", "Quercus agrifolia", None)]}),
+    );
+    let view = shell.view();
+    assert_eq!(view.explore.len(), 2);
+    assert!(!view.can_load_more);
+}
+
+#[test]
+fn searching_a_map_area_applies_taxon_and_date_filters_on_the_device() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        taxon: Some("quercus".into()),
+        start_date: Some("2026-06-01".into()),
+        end_date: Some("2026-06-30".into()),
+    }));
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": []}));
+    shell.send(Event::SearchArea(Some(Bbox {
+        min_lat: 37.0,
+        min_lng: -123.0,
+        max_lat: 38.0,
+        max_lng: -122.0,
+    })));
+    assert_eq!(
+        shell.http_urls().pop().unwrap(),
+        "https://observ.ing/api/occurrences/bbox?minLat=37&minLng=-123&maxLat=38&maxLng=-122\
+         &limit=500"
+    );
+    shell.answer_json(
+        "/api/occurrences/bbox",
+        json!({"occurrences": [
+            occurrence("at://a/in", "Quercus agrifolia", Some("2026-06-15T10:00:00Z")),
+            occurrence("at://a/early", "Quercus agrifolia", Some("2026-05-31")),
+            occurrence("at://a/undated", "Quercus agrifolia", None),
+            occurrence("at://a/other", "Danaus plexippus", Some("2026-06-15")),
+        ]}),
+    );
+    let view = shell.view();
+    let uris: Vec<&str> = view.explore.iter().map(|o| o.uri.as_str()).collect();
+    assert_eq!(uris, vec!["at://a/in"]);
+    assert!(!view.can_load_more);
+    assert!(view.area.is_some());
+}
+
+#[test]
+fn offline_explore_shows_the_last_saved_results() {
+    let mut online = signed_in();
+    online.send(Event::RefreshExplore);
+    online.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None)]}),
+    );
+    let writes = online.answer_storage();
+    let (key, cache) = writes.last().unwrap();
+    assert_eq!(key, EXPLORE_CACHE_KEY);
+
+    let mut offline = started(None, false);
+    assert!(offline.http_urls().is_empty(), "no requests while offline");
+    offline.answer_read(EXPLORE_CACHE_KEY, cache);
+    let view = offline.view();
+    assert_eq!(view.explore[0].uri, "at://a/1");
+    assert!(view.explore_from_cache);
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_list_and_reports_the_error() {
+    let mut shell = signed_in();
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None)]}),
+    );
+    shell.send(Event::RefreshExplore);
+    shell.fail_http("/api/feeds/explore");
+    let view = shell.view();
+    assert_eq!(view.explore.len(), 1);
+    assert_eq!(
+        view.explore_error.as_deref(),
+        Some("Can't reach observ.ing.")
+    );
+    assert!(!view.explore_loading);
+}
+
+#[test]
+fn taxon_search_ignores_short_queries_and_stale_answers() {
+    let mut shell = signed_in();
+    shell.send(Event::SearchTaxa { query: "q".into() });
+    assert!(shell.http_urls().is_empty());
+
+    shell.send(Event::SearchTaxa {
+        query: "que".into(),
+    });
+    shell.send(Event::SearchTaxa {
+        query: "quercus".into(),
+    });
+    let result = |name: &str| json!({"results": [{"scientificName": name, "rank": "genus"}]});
+    shell.answer_json("q=quercus", result("Quercus"));
+    shell.answer_json("q=que", result("Quelea"));
+    assert_eq!(shell.view().taxon_results[0].scientific_name, "Quercus");
+}
+
+#[test]
+fn signing_out_keeps_drafts() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SignedOut);
+    assert!(!shell.view().signed_in);
+    assert_eq!(shell.view().user, None);
+    assert_eq!(shell.view().drafts.len(), 1);
+}

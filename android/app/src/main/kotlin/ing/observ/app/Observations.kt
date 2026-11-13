@@ -1,0 +1,597 @@
+package ing.observ.app
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.navigation.NavHostController
+import ing.observ.app.types.DraftStatus
+import ing.observ.app.types.DraftView
+import ing.observ.app.types.Event
+import ing.observ.app.types.NewPhoto
+import java.io.File
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+
+/**
+ * The system camera and photo picker. [onPhotos] gets the photos once they
+ * are saved in the photo store; `fromCamera` says which of the two it was.
+ */
+class PhotoSources(val takePhoto: () -> Unit, val choosePhotos: () -> Unit)
+
+@Composable
+fun rememberPhotoSources(core: Core, onPhotos: (List<NewPhoto>, fromCamera: Boolean) -> Unit): PhotoSources {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<File?>(null) }
+    fun save(uris: List<Uri>, fromCamera: Boolean) {
+        scope.launch {
+            val photos = withContext(Dispatchers.IO) { uris.mapNotNull(core.photos::save) }
+            if (fromCamera) pending?.delete()
+            if (photos.isNotEmpty()) onPhotos(photos, fromCamera)
+        }
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val file = pending
+        if (taken && file != null) save(listOf(Uri.fromFile(file)), true)
+    }
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(10),
+    ) { uris -> save(uris, false) }
+    return PhotoSources(
+        takePhoto = {
+            val file = core.photos.cameraFile().also { pending = it }
+            camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+        },
+        choosePhotos = {
+            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ObservationsScreen(core: Core, navigation: NavHostController) {
+    val view = core.view
+    var showMenu by remember { mutableStateOf(false) }
+    val sources = rememberPhotoSources(core) { photos, fromCamera ->
+        navigation.openDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
+    }
+    LaunchedEffect(view.user?.did) { core.update(Event.LoadMine) }
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Observations") }) },
+        bottomBar = { TabBar(core, navigation) },
+        floatingActionButton = {
+            Box {
+                FloatingActionButton(onClick = { showMenu = true }) {
+                    Icon(Icons.Filled.Add, "New observation")
+                }
+                DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Take photo") },
+                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                        onClick = {
+                            showMenu = false
+                            sources.takePhoto()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Choose photos") },
+                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                        onClick = {
+                            showMenu = false
+                            sources.choosePhotos()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("No photo") },
+                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                        onClick = {
+                            showMenu = false
+                            navigation.openDraft(core.newDraft(emptyList(), useDeviceLocation = true))
+                        },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        PullToRefreshBox(
+            isRefreshing = false,
+            onRefresh = {
+                core.update(Event.SyncNow)
+                core.update(Event.LoadMine)
+            },
+            modifier = Modifier.padding(padding).fillMaxSize(),
+        ) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                if (view.drafts.isNotEmpty()) {
+                    item { SectionHeader("On this device") }
+                    items(view.drafts, key = { it.id }) { draft ->
+                        DraftItem(core, draft, Modifier.clickable { navigation.openDraft(draft.id) })
+                        HorizontalDivider()
+                    }
+                    val waiting = view.drafts.count {
+                        it.status is DraftStatus.Queued || it.status is DraftStatus.Uploading
+                    }
+                    if (waiting > 0) {
+                        item {
+                            Text(
+                                when {
+                                    !view.online -> "$waiting will upload when you're back online."
+                                    !view.signedIn -> "$waiting will upload after you sign in."
+                                    else -> "Uploading $waiting."
+                                },
+                                Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+                item { SectionHeader("Uploaded") }
+                if (!view.signedIn || view.mine.isEmpty()) {
+                    item {
+                        Text(
+                            when {
+                                !view.signedIn ->
+                                    "Sign in on the Account tab to upload and see your observations."
+                                view.online -> "Nothing uploaded yet."
+                                else -> "Offline."
+                            },
+                            Modifier.padding(16.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(view.mine, key = { it.uri }) { occurrence ->
+                    OccurrenceItem(
+                        occurrence,
+                        Modifier.clickable { navigation.openOccurrence(occurrence.uri) },
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun DraftItem(core: Core, draft: DraftView, modifier: Modifier) {
+    val status = draft.status
+    ListItem(
+        modifier = modifier,
+        leadingContent = {
+            Thumbnail(
+                draft.photos.firstOrNull()?.let(core.photos::file)
+                    ?: draft.retainedImages.firstOrNull()?.url,
+            )
+        },
+        headlineContent = {
+            Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
+        },
+        supportingContent = {
+            Column {
+                Dates.display(draft.eventDate)?.let { Text(it) }
+                Text(
+                    when (status) {
+                        is DraftStatus.Editing -> if (draft.isEdit) "Unsaved changes" else "Draft"
+                        is DraftStatus.Queued -> "Waiting to upload"
+                        is DraftStatus.Uploading -> "Uploading"
+                        is DraftStatus.Failed -> status.value
+                    },
+                    color = if (status is DraftStatus.Failed) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        Color.Unspecified
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
+    val draft = core.view.drafts.firstOrNull { it.id == id }
+    if (draft == null) {
+        // Uploaded or deleted while this screen was open.
+        LaunchedEffect(Unit) { navigation.popBackStack() }
+        return
+    }
+    val uploading = draft.status is DraftStatus.Uploading
+    var remarks by remember { mutableStateOf(draft.remarks) }
+    var showMenu by remember { mutableStateOf(false) }
+    var pickDate by remember { mutableStateOf(false) }
+    var pickTime by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val sources = rememberPhotoSources(core) { photos, _ -> core.update(Event.AddPhotos(id, photos)) }
+    val observed = (Dates.parse(draft.eventDate) ?: OffsetDateTime.now())
+        .atZoneSameInstant(ZoneId.systemDefault())
+    fun setObserved(moment: java.time.ZonedDateTime) = core.update(
+        Event.SetEventDate(id, moment.toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)),
+    )
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (draft.isEdit) "Edit observation" else "New observation") },
+                navigationIcon = {
+                    IconButton(onClick = { navigation.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    TextButton(
+                        enabled = draft.canSubmit && !uploading,
+                        onClick = {
+                            core.update(Event.SubmitDraft(id))
+                            navigation.popBackStack()
+                        },
+                    ) { Text(if (draft.isEdit) "Save" else "Upload") }
+                },
+            )
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+            LazyRow(
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(draft.retainedImages, key = { it.cid }) { image ->
+                    RemovablePhoto(image.url) { core.update(Event.RemoveRetainedImage(id, image.cid)) }
+                }
+                items(draft.photos, key = { it }) { path ->
+                    RemovablePhoto(core.photos.file(path)) { core.update(Event.RemovePhoto(id, path)) }
+                }
+                item {
+                    Box {
+                        FilledTonalIconButton(onClick = { showMenu = true }, Modifier.size(88.dp)) {
+                            Icon(Icons.Filled.Add, "Add photo")
+                        }
+                        DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Take photo") },
+                                leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                                onClick = {
+                                    showMenu = false
+                                    sources.takePhoto()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Choose photos") },
+                                leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                                onClick = {
+                                    showMenu = false
+                                    sources.choosePhotos()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            ListItem(
+                overlineContent = { Text("Species") },
+                headlineContent = {
+                    Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
+                },
+                supportingContent = {
+                    draft.taxon?.takeIf { it.commonName != null }?.let { Text(it.scientificName) }
+                },
+                modifier = Modifier.clickable(!uploading) { navigation.navigate("draft/$id/taxon") },
+            )
+            HorizontalDivider()
+            ListItem(
+                overlineContent = { Text("Observed") },
+                headlineContent = { Text(Dates.display(draft.eventDate) ?: "Not set") },
+                modifier = Modifier.clickable(!uploading) { pickDate = true },
+            )
+            HorizontalDivider()
+            val latitude = draft.latitude
+            val longitude = draft.longitude
+            ListItem(
+                leadingContent = { Icon(Icons.Filled.Place, null) },
+                overlineContent = { Text("Location") },
+                headlineContent = {
+                    Text(
+                        if (latitude != null && longitude != null) {
+                            "%.5f, %.5f".format(latitude, longitude)
+                        } else {
+                            "None"
+                        },
+                    )
+                },
+                supportingContent = {
+                    if (!draft.canSubmit) Text("Needed before this can be uploaded.")
+                },
+                trailingContent = {
+                    IconButton(onClick = { core.update(Event.UseDeviceLocation(id)) }) {
+                        Icon(Icons.Filled.MyLocation, "Use current location")
+                    }
+                },
+                modifier = Modifier.clickable(!uploading) { navigation.navigate("draft/$id/location") },
+            )
+            HorizontalDivider()
+            OutlinedTextField(
+                value = remarks,
+                onValueChange = {
+                    remarks = it
+                    core.update(Event.SetRemarks(id, it))
+                },
+                label = { Text("Notes") },
+                minLines = 3,
+                enabled = !uploading,
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            )
+            (draft.status as? DraftStatus.Failed)?.let {
+                Text(
+                    it.value,
+                    Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            TextButton(
+                onClick = { confirmDelete = true },
+                enabled = !uploading,
+                modifier = Modifier.padding(8.dp),
+            ) {
+                Text(
+                    if (draft.isEdit) "Discard changes" else "Delete draft",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+    if (pickDate) {
+        val state = rememberDatePickerState(
+            observed.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickDate = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { millis ->
+                        val day = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        setObserved(observed.with(day))
+                    }
+                    pickDate = false
+                    pickTime = true
+                }) { Text("Next") }
+            },
+            dismissButton = { TextButton(onClick = { pickDate = false }) { Text("Cancel") } },
+        ) { DatePicker(state) }
+    }
+    if (pickTime) {
+        val state = rememberTimePickerState(observed.hour, observed.minute)
+        AlertDialog(
+            onDismissRequest = { pickTime = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    setObserved(observed.withHour(state.hour).withMinute(state.minute))
+                    pickTime = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { pickTime = false }) { Text("Cancel") } },
+            text = { TimePicker(state) },
+        )
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = {
+                Text(if (draft.isEdit) "Discard your changes?" else "Delete this draft and its photos?")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    core.update(Event.DeleteDraft(id))
+                }) { Text(if (draft.isEdit) "Discard" else "Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun RemovablePhoto(model: Any, onRemove: () -> Unit) {
+    Box {
+        Thumbnail(model, 88.dp)
+        IconButton(onClick = onRemove, Modifier.align(Alignment.TopEnd).size(28.dp)) {
+            Icon(Icons.Filled.Cancel, "Remove photo", tint = Color.White)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
+    var query by remember { mutableStateOf("") }
+    DisposableEffect(Unit) { onDispose { core.update(Event.SearchTaxa("")) } }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = {
+                            query = it
+                            core.update(Event.SearchTaxa(it))
+                        },
+                        placeholder = { Text("Species name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(end = 16.dp),
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = { navigation.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(Modifier.padding(padding).fillMaxSize()) {
+            if (!core.view.online) {
+                item {
+                    Text(
+                        "Searching for species needs a connection. You can add it later.",
+                        Modifier.padding(16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(core.view.taxonResults, key = { it.scientificName + it.rank }) { taxon ->
+                ListItem(
+                    headlineContent = { Text(taxon.commonName ?: taxon.scientificName) },
+                    supportingContent = {
+                        Text(
+                            if (taxon.commonName == null) taxon.rank
+                            else "${taxon.scientificName} · ${taxon.rank}",
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        core.update(Event.SetTaxon(draftId, taxon))
+                        navigation.popBackStack()
+                    },
+                )
+            }
+            item {
+                ListItem(
+                    headlineContent = { Text("Unknown") },
+                    supportingContent = { Text("Leave the species for later") },
+                    modifier = Modifier.clickable {
+                        core.update(Event.SetTaxon(draftId, null))
+                        navigation.popBackStack()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Pick a location by moving the map under a fixed pin. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
+    val draft = core.view.drafts.firstOrNull { it.id == draftId }
+    var center by remember { mutableStateOf<LatLng?>(null) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Location") },
+                navigationIcon = {
+                    IconButton(onClick = { navigation.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    TextButton(
+                        enabled = center != null,
+                        onClick = {
+                            center?.let {
+                                core.update(Event.SetLocation(draftId, it.latitude, it.longitude, null))
+                            }
+                            navigation.popBackStack()
+                        },
+                    ) { Text("Done") }
+                },
+            )
+        },
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            MapLibreView(
+                Modifier.fillMaxSize(),
+                onReady = { map ->
+                    val latitude = draft?.latitude
+                    val longitude = draft?.longitude
+                    if (latitude != null && longitude != null) {
+                        map.moveCamera(
+                            CameraUpdateFactory.newLatLngZoom(LatLng(latitude, longitude), 14.0),
+                        )
+                    }
+                    map.addOnCameraIdleListener { center = map.cameraPosition.target }
+                },
+            )
+            Icon(
+                Icons.Filled.Place, null,
+                Modifier.align(Alignment.Center).size(48.dp).padding(bottom = 24.dp),
+                tint = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}

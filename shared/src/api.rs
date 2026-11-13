@@ -1,0 +1,274 @@
+//! The observ.ing REST API: response shapes, URLs, and request bodies.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::model::{Bbox, Draft, ExternalRecord, Filters, RemoteImage, TaxonPick, User};
+
+pub const DEFAULT_BASE_URL: &str = "https://observ.ing";
+pub const PAGE_SIZE: u32 = 30;
+/// Occurrences requested for a map area.
+pub const BBOX_LIMIT: u32 = 500;
+
+#[derive(Deserialize, Debug)]
+pub struct MeResponse {
+    pub user: Option<User>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct OccurrenceList {
+    pub occurrences: Vec<Occurrence>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct TaxaResponse {
+    pub results: Vec<TaxonPick>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Occurrence {
+    pub uri: String,
+    pub observer: Observer,
+    #[serde(default)]
+    pub community_id: Option<String>,
+    #[serde(default)]
+    pub effective_taxonomy: Option<Taxonomy>,
+    #[serde(default)]
+    pub event_date: Option<String>,
+    #[serde(default)]
+    pub location: Option<Location>,
+    #[serde(default)]
+    pub organism_quantity: Option<String>,
+    #[serde(default)]
+    pub organism_quantity_type: Option<String>,
+    #[serde(default)]
+    pub occurrence_remarks: Option<String>,
+    #[serde(default)]
+    pub event_remarks: Option<String>,
+    #[serde(default)]
+    pub images: Vec<Image>,
+    #[serde(default)]
+    pub external_records: Vec<ExternalRecord>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Observer {
+    pub did: String,
+    #[serde(default)]
+    pub handle: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Taxonomy {
+    pub scientific_name: String,
+    #[serde(default)]
+    pub taxon_id: Option<String>,
+    #[serde(default)]
+    pub vernacular_name: Option<String>,
+    #[serde(default)]
+    pub rank: Option<String>,
+    #[serde(default)]
+    pub kingdom: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    #[serde(default)]
+    pub uncertainty_meters: Option<i32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Image {
+    pub url: String,
+}
+
+impl Image {
+    /// The blob CID, which is the last segment of `/media/blob/{did}/{cid}`.
+    pub fn cid(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or_default()
+    }
+}
+
+impl Occurrence {
+    /// The day of the event, `YYYY-MM-DD`, if the occurrence is dated.
+    fn event_day(&self) -> Option<&str> {
+        self.event_date.as_deref().and_then(|d| d.get(..10))
+    }
+
+    /// Whether this occurrence passes `filters`. The bounding-box endpoint
+    /// takes no taxon or date parameters, so map-area results are filtered
+    /// here the way `/api/feeds/explore` filters on the server: scientific
+    /// name prefix (case-insensitive), and undated occurrences never match a
+    /// date filter.
+    pub fn matches(&self, filters: &Filters) -> bool {
+        if let Some(taxon) = filters.taxon.as_deref().filter(|t| !t.is_empty()) {
+            let name = self
+                .effective_taxonomy
+                .as_ref()
+                .map(|t| t.scientific_name.as_str())
+                .or(self.community_id.as_deref())
+                .unwrap_or_default();
+            if !name.to_lowercase().starts_with(&taxon.to_lowercase()) {
+                return false;
+            }
+        }
+        if filters.start_date.is_some() || filters.end_date.is_some() {
+            let Some(day) = self.event_day() else {
+                return false;
+            };
+            if filters.start_date.as_deref().is_some_and(|s| day < s)
+                || filters.end_date.as_deref().is_some_and(|e| day > e)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn to_draft(&self, id: String) -> Draft {
+        Draft {
+            id,
+            remote_uri: Some(self.uri.clone()),
+            photos: vec![],
+            retained_images: self
+                .images
+                .iter()
+                .map(|i| RemoteImage {
+                    cid: i.cid().to_string(),
+                    url: i.url.clone(),
+                })
+                .collect(),
+            latitude: self.location.as_ref().map(|l| l.latitude),
+            longitude: self.location.as_ref().map(|l| l.longitude),
+            uncertainty_meters: self.location.as_ref().and_then(|l| l.uncertainty_meters),
+            event_date: self.event_date.clone(),
+            remarks: self.occurrence_remarks.clone().unwrap_or_default(),
+            taxon: self.effective_taxonomy.as_ref().map(|t| TaxonPick {
+                scientific_name: t.scientific_name.clone(),
+                common_name: t.vernacular_name.clone(),
+                rank: t.rank.clone().unwrap_or_default(),
+                kingdom: t.kingdom.clone(),
+                taxon_id: t.taxon_id.clone(),
+            }),
+            status: crate::model::DraftStatus::Editing,
+            passthrough: crate::model::Passthrough {
+                organism_quantity: self.organism_quantity.clone(),
+                organism_quantity_type: self.organism_quantity_type.clone(),
+                event_remarks: self.event_remarks.clone(),
+                external_records: self.external_records.clone(),
+            },
+        }
+    }
+}
+
+fn encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+pub fn explore_url(base: &str, filters: &Filters, cursor: Option<&str>) -> String {
+    let mut url = format!("{base}/api/feeds/explore?limit={PAGE_SIZE}");
+    let params = [
+        ("taxon", filters.taxon.as_deref()),
+        ("startDate", filters.start_date.as_deref()),
+        ("endDate", filters.end_date.as_deref()),
+        ("cursor", cursor),
+    ];
+    for (name, value) in params {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            url.push_str(&format!("&{name}={}", encode(value)));
+        }
+    }
+    url
+}
+
+pub fn bbox_url(base: &str, area: &Bbox) -> String {
+    format!(
+        "{base}/api/occurrences/bbox?minLat={}&minLng={}&maxLat={}&maxLng={}&limit={BBOX_LIMIT}",
+        area.min_lat, area.min_lng, area.max_lat, area.max_lng
+    )
+}
+
+pub fn taxa_url(base: &str, query: &str) -> String {
+    format!("{base}/api/taxa/search?q={}", encode(query))
+}
+
+pub fn profile_feed_url(base: &str, did: &str) -> String {
+    format!("{base}/api/profiles/{}/feed?limit={PAGE_SIZE}", encode(did))
+}
+
+/// The JSON body for creating (`POST`) or updating (`PUT`) an occurrence,
+/// without the `images` array, which the shell adds from the photo files.
+/// `None` when the draft has no coordinates.
+pub fn occurrence_body(draft: &Draft) -> Option<String> {
+    let mut body = Map::new();
+    body.insert("latitude".into(), json!(draft.latitude?));
+    body.insert("longitude".into(), json!(draft.longitude?));
+    let mut put = |key: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            body.insert(key.into(), value);
+        }
+    };
+    put("uri", draft.remote_uri.as_ref().map(|u| json!(u)));
+    put(
+        "coordinateUncertaintyInMeters",
+        draft.uncertainty_meters.map(|u| json!(u)),
+    );
+    put("eventDate", draft.event_date.as_ref().map(|d| json!(d)));
+    let remarks = draft.remarks.trim();
+    put(
+        "occurrenceRemarks",
+        (!remarks.is_empty()).then(|| json!(remarks)),
+    );
+    if let Some(taxon) = &draft.taxon {
+        put("scientificName", Some(json!(taxon.scientific_name)));
+        put(
+            "taxonRank",
+            (!taxon.rank.is_empty()).then(|| json!(taxon.rank)),
+        );
+        put("kingdom", taxon.kingdom.as_ref().map(|k| json!(k)));
+        put("taxonId", taxon.taxon_id.as_ref().map(|t| json!(t)));
+    }
+    let pass = &draft.passthrough;
+    put(
+        "organismQuantity",
+        pass.organism_quantity.as_ref().map(|q| json!(q)),
+    );
+    put(
+        "organismQuantityType",
+        pass.organism_quantity_type.as_ref().map(|q| json!(q)),
+    );
+    put(
+        "eventRemarks",
+        pass.event_remarks.as_ref().map(|r| json!(r)),
+    );
+    if draft.remote_uri.is_some() {
+        put("externalRecords", Some(json!(pass.external_records)));
+        let cids: Vec<&str> = draft
+            .retained_images
+            .iter()
+            .map(|i| i.cid.as_str())
+            .collect();
+        put("retainedBlobCids", Some(json!(cids)));
+    }
+    Some(Value::Object(body).to_string())
+}

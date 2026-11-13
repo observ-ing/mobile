@@ -1,0 +1,262 @@
+import Foundation
+import Network
+import Observation
+import Shared
+import SharedTypes
+
+/// Owns the shared Rust core: sends it events, carries out the effects it
+/// asks for, and publishes its view model to SwiftUI.
+@MainActor
+@Observable
+final class Core {
+    private(set) var view: ViewModel
+
+    let photos = PhotoStore()
+
+    private let ffi = CoreFfi()
+    private let storage = KeyValueStore()
+    private let location = LocationProvider()
+    private let monitor = NWPathMonitor()
+    private var started = false
+
+    init() {
+        // swiftlint:disable:next force_try
+        view = try! .bincodeDeserialize(input: [UInt8](ffi.view()))
+    }
+
+    /// Start the core once the first connectivity reading is in, then keep
+    /// it told about connectivity changes.
+    func start() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                if self.started {
+                    self.update(.connectivityChanged(online: online))
+                } else {
+                    self.started = true
+                    self.update(.started(token: Keychain.token, online: online, baseUrl: nil))
+                }
+            }
+        }
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    func update(_ event: Event) {
+        // swiftlint:disable:next force_try
+        handle(ffi.update(data: Data(try! event.bincodeSerialize())))
+    }
+
+    private func handle(_ effects: Data) {
+        // swiftlint:disable:next force_try
+        let requests = try! Requests.bincodeDeserialize(input: [UInt8](effects)).value
+        for request in requests {
+            process(request)
+        }
+    }
+
+    private func resolve(_ id: UInt32, _ output: [UInt8]) {
+        handle(ffi.resolve(id: id, data: Data(output)))
+    }
+
+    private func process(_ request: Request) {
+        let id = request.id
+        switch request.effect {
+        case .render:
+            // swiftlint:disable:next force_try
+            view = try! .bincodeDeserialize(input: [UInt8](ffi.view()))
+        case let .http(http):
+            Task {
+                let result = await HTTPClient.perform(http)
+                // swiftlint:disable:next force_try
+                resolve(id, try! result.bincodeSerialize())
+            }
+        case let .keyValue(operation):
+            // swiftlint:disable:next force_try
+            resolve(id, try! storage.perform(operation).bincodeSerialize())
+        case .location:
+            Task {
+                let result = await location.current()
+                // swiftlint:disable:next force_try
+                resolve(id, try! result.bincodeSerialize())
+            }
+        case let .file(operation):
+            Task {
+                let result = await photos.perform(operation)
+                // swiftlint:disable:next force_try
+                resolve(id, try! result.bincodeSerialize())
+            }
+        }
+    }
+
+    // MARK: - Conveniences for views
+
+    var baseURL: URL { URL(string: "https://observ.ing")! }
+
+    func signedIn(token: String) {
+        Keychain.token = token
+        update(.signedIn(token: token))
+    }
+
+    func signOut() {
+        Keychain.token = nil
+        update(.signedOut)
+    }
+
+    /// Create a draft from photos already saved in the photo store and
+    /// return its id.
+    func newDraft(photos: [NewPhoto], useDeviceLocation: Bool) -> String {
+        let id = UUID().uuidString
+        update(.newDraft(
+            id: id,
+            now: Dates.iso(Date()),
+            photos: photos,
+            useDeviceLocation: useDeviceLocation
+        ))
+        return id
+    }
+}
+
+enum HTTPClient {
+    static func perform(_ request: HttpRequest) async -> HttpResult {
+        guard let url = URL(string: request.url) else {
+            return .err(.url("Invalid URL: \(request.url)"))
+        }
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = request.method
+        for header in request.headers {
+            urlRequest.setValue(header.value, forHTTPHeaderField: header.name)
+        }
+        if !request.body.isEmpty {
+            urlRequest.httpBody = Data(request.body)
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                return .err(.io("Not an HTTP response"))
+            }
+            let headers = http.allHeaderFields.compactMap { key, value -> HttpHeader? in
+                guard let name = key as? String, let value = value as? String else { return nil }
+                return HttpHeader(name: name, value: value)
+            }
+            return .ok(HttpResponse(
+                status: UInt16(http.statusCode),
+                headers: headers,
+                body: [UInt8](data)
+            ))
+        } catch let error as URLError where error.code == .timedOut {
+            return .err(.timeout)
+        } catch {
+            return .err(.io(error.localizedDescription))
+        }
+    }
+}
+
+/// The core's key-value store: one file per key in Application Support.
+struct KeyValueStore {
+    private let directory: URL
+
+    init() {
+        directory = URL.applicationSupportDirectory.appending(path: "store")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func file(_ key: String) -> URL { directory.appending(path: key) }
+
+    private func read(_ key: String) -> Value {
+        (try? Data(contentsOf: file(key))).map { .bytes([UInt8]($0)) } ?? .none
+    }
+
+    func perform(_ operation: KeyValueOperation) -> KeyValueResult {
+        do {
+            switch operation {
+            case let .get(key):
+                return .ok(response: .get(value: read(key)))
+            case let .set(key, value):
+                let previous = read(key)
+                try Data(value).write(to: file(key), options: .atomic)
+                return .ok(response: .set(previous: previous))
+            case let .delete(key):
+                let previous = read(key)
+                try? FileManager.default.removeItem(at: file(key))
+                return .ok(response: .delete(previous: previous))
+            case let .exists(key):
+                let present = FileManager.default.fileExists(atPath: file(key).path)
+                return .ok(response: .exists(isPresent: present))
+            case let .listKeys(prefix, _):
+                let keys = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                    .filter { $0.hasPrefix(prefix) }
+                return .ok(response: .listKeys(keys: keys, nextCursor: 0))
+            }
+        } catch {
+            return .err(error: .io(message: error.localizedDescription))
+        }
+    }
+}
+
+/// The session token, kept in the keychain.
+enum Keychain {
+    private static let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "ing.observ.app",
+        kSecAttrAccount as String: "session",
+    ]
+
+    static var token: String? {
+        get {
+            var read = query
+            read[kSecReturnData as String] = true
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(read as CFDictionary, &item) == errSecSuccess,
+                  let data = item as? Data
+            else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        set {
+            SecItemDelete(query as CFDictionary)
+            guard let newValue else { return }
+            var add = query
+            add[kSecValueData as String] = Data(newValue.utf8)
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(add as CFDictionary, nil)
+        }
+    }
+}
+
+enum Dates {
+    private static let internet: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static func iso(_ date: Date) -> String { internet.string(from: date) }
+
+    static func day(_ date: Date) -> String { day.string(from: date) }
+
+    /// Parse an event date, which is either a full timestamp or a bare day.
+    static func parse(_ string: String?) -> Date? {
+        guard let string else { return nil }
+        return internet.date(from: string) ?? fractional.date(from: string)
+            ?? day.date(from: String(string.prefix(10)))
+    }
+
+    static func display(_ string: String?) -> String? {
+        guard let string, let date = parse(string) else { return nil }
+        let hasTime = string.count > 10
+        return date.formatted(date: .abbreviated, time: hasTime ? .shortened : .omitted)
+    }
+}
