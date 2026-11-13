@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.offline.OfflineManager
 
@@ -41,7 +42,12 @@ fun MapLibreView(
         // Let the map keep more of the tiles it has shown, so places already
         // looked at still draw offline.
         OfflineManager.getInstance(context).setMaximumAmbientCacheSize(256L shl 20, null)
-        MapView(context).apply {
+        // Draw into a TextureView. The default SurfaceView sits in its own
+        // window layer, so it ignores the alpha of navigation transitions:
+        // the map would cover the outgoing screen at once on the way in and
+        // linger over the incoming one on the way out.
+        val options = MapLibreMapOptions.createFromAttributes(context).textureMode(true)
+        MapView(context, options).apply {
             onCreate(Bundle())
             getMapAsync { map ->
                 map.setStyle(mapStyle(dark)) {

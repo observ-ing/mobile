@@ -8,6 +8,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +84,8 @@ private enum class Tab(val route: String, val label: String) {
     Account("account", "Account"),
 }
 
+private const val TRANSITION_MILLIS = 300
+
 @Composable
 fun App(core: Core = viewModel()) {
     val navigation = rememberNavController()
@@ -97,7 +102,14 @@ fun App(core: Core = viewModel()) {
             )
         }
     }
-    NavHost(navigation, startDestination = Tab.Explore.route) {
+    // NavHost's own crossfade takes 700 ms, which feels sluggish next to the
+    // roughly 300 ms of system and Material transitions.
+    NavHost(
+        navigation,
+        startDestination = Tab.Explore.route,
+        enterTransition = { fadeIn(tween(TRANSITION_MILLIS)) },
+        exitTransition = { fadeOut(tween(TRANSITION_MILLIS)) },
+    ) {
         composable(Tab.Explore.route) { ExploreScreen(core, navigation) }
         composable(Tab.Observations.route) { ObservationsScreen(core, navigation) }
         composable(Tab.Account.route) { AccountScreen(core, navigation) }
