@@ -8,13 +8,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +35,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -108,31 +115,48 @@ fun App(core: Core = viewModel()) {
             )
         }
     }
-    // NavHost's own crossfade takes 700 ms, which feels sluggish next to the
-    // roughly 300 ms of system and Material transitions.
-    NavHost(
-        navigation,
-        startDestination = Tab.Explore.route,
-        enterTransition = { fadeIn(tween(TRANSITION_MILLIS)) },
-        exitTransition = { fadeOut(tween(TRANSITION_MILLIS)) },
-    ) {
-        composable(Tab.Explore.route) { ExploreScreen(core, navigation) }
-        composable(Tab.Observations.route) { ObservationsScreen(core, navigation) }
-        composable(Tab.Account.route) { AccountScreen(core, navigation) }
-        composable(
-            "occurrence?uri={uri}",
-            arguments = listOf(navArgument("uri") { type = NavType.StringType }),
-        ) { entry ->
-            OccurrenceScreen(core, navigation, entry.arguments?.getString("uri").orEmpty())
-        }
-        composable("draft/{id}") { entry ->
-            DraftScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
-        }
-        composable("draft/{id}/taxon") { entry ->
-            TaxonScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
-        }
-        composable("draft/{id}/location") { entry ->
-            LocationScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
+    val current by navigation.currentBackStackEntryAsState()
+    val onTab = Tab.entries.any { it.route == current?.destination?.route }
+    // One tab bar for every tab, outside the NavHost, so it stays put while
+    // tabs fade into each other and slides away for other screens.
+    Scaffold(
+        bottomBar = {
+            AnimatedVisibility(
+                onTab,
+                enter = slideInVertically(tween(TRANSITION_MILLIS)) { it },
+                exit = slideOutVertically(tween(TRANSITION_MILLIS)) { it },
+            ) { TabBar(core, navigation) }
+        },
+        // Each screen's own Scaffold handles the system bars.
+        contentWindowInsets = WindowInsets(0),
+    ) { padding ->
+        // NavHost's own crossfade takes 700 ms, which feels sluggish next to the
+        // roughly 300 ms of system and Material transitions.
+        NavHost(
+            navigation,
+            startDestination = Tab.Explore.route,
+            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
+            enterTransition = { fadeIn(tween(TRANSITION_MILLIS)) },
+            exitTransition = { fadeOut(tween(TRANSITION_MILLIS)) },
+        ) {
+            composable(Tab.Explore.route) { ExploreScreen(core, navigation) }
+            composable(Tab.Observations.route) { ObservationsScreen(core, navigation) }
+            composable(Tab.Account.route) { AccountScreen(core, navigation) }
+            composable(
+                "occurrence?uri={uri}",
+                arguments = listOf(navArgument("uri") { type = NavType.StringType }),
+            ) { entry ->
+                OccurrenceScreen(core, navigation, entry.arguments?.getString("uri").orEmpty())
+            }
+            composable("draft/{id}") { entry ->
+                DraftScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
+            }
+            composable("draft/{id}/taxon") { entry ->
+                TaxonScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
+            }
+            composable("draft/{id}/location") { entry ->
+                LocationScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
+            }
         }
     }
 }

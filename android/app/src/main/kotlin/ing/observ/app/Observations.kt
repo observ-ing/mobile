@@ -136,7 +136,6 @@ fun ObservationsScreen(core: Core, navigation: NavHostController) {
     LaunchedEffect(view.user?.did) { core.update(Event.LoadMine) }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Observations") }) },
-        bottomBar = { TabBar(core, navigation) },
         floatingActionButton = {
             Box {
                 FloatingActionButton(onClick = { showMenu = true }) {

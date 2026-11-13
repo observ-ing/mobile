@@ -73,7 +73,6 @@ fun AccountScreen(core: Core, navigation: NavHostController) {
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Account") }) },
-        bottomBar = { TabBar(core, navigation) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (view.signedIn) {

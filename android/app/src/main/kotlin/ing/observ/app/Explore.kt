@@ -105,7 +105,6 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                 },
             )
         },
-        bottomBar = { TabBar(core, navigation) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             if (showMap) ExploreMap(core, navigation) else ExploreList(core, navigation)
