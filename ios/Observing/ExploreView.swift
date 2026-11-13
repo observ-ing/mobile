@@ -159,7 +159,9 @@ struct FiltersView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .onChange(of: taxon) { core.update(.searchTaxa(query: taxon)) }
-                    ForEach(core.view.taxonResults, id: \.scientificName) { result in
+                    // Different taxa can share a scientific name, so the
+                    // whole record is the key.
+                    ForEach(core.view.taxonResults, id: \.self) { result in
                         if result.scientificName != taxon {
                             Button {
                                 taxon = result.scientificName

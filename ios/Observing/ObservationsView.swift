@@ -343,7 +343,9 @@ struct TaxonSearch: View {
                       systemImage: "wifi.slash")
                     .foregroundStyle(.secondary)
             }
-            ForEach(core.view.taxonResults, id: \.scientificName) { taxon in
+            // Different taxa can share a scientific name, so the whole
+            // record is the key.
+            ForEach(core.view.taxonResults, id: \.self) { taxon in
                 Button {
                     core.update(.setTaxon(id: draftID, taxon: taxon))
                     dismiss()

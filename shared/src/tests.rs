@@ -748,6 +748,34 @@ fn taxon_search_ignores_short_queries_and_stale_answers() {
 }
 
 #[test]
+fn taxon_search_drops_repeated_results() {
+    // Different taxa can share a scientific name; repeated records cannot be
+    // told apart by the shells, which key their lists by the record.
+    let mut shell = signed_in();
+    shell.send(Event::SearchTaxa {
+        query: "poly".into(),
+    });
+    shell.answer_json(
+        "q=poly",
+        json!({"results": [
+            {"scientificName": "Polygonum aviculare", "rank": "species", "taxonId": "gbif:1"},
+            {"scientificName": "Polygonum aviculare", "rank": "species", "taxonId": "gbif:2"},
+            {"scientificName": "Polygonum aviculare", "rank": "species", "taxonId": "gbif:1"},
+        ]}),
+    );
+    let ids: Vec<_> = shell
+        .view()
+        .taxon_results
+        .iter()
+        .map(|t| t.taxon_id.clone())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![Some("gbif:1".into()), Some("gbif:2".into())]
+    );
+}
+
+#[test]
 fn signing_out_keeps_drafts() {
     let mut shell = signed_in();
     new_located_draft(&mut shell, "d1");

@@ -524,7 +524,13 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
                     )
                 }
             }
-            items(core.view.taxonResults, key = { it.scientificName + it.rank }) { taxon ->
+            // Different taxa can share a scientific name, so the whole
+            // record identifies a result. Keys must be Bundle-friendly,
+            // so build a string from every field of the record.
+            items(
+                core.view.taxonResults,
+                key = { "${it.scientificName}|${it.rank}|${it.commonName}|${it.kingdom}|${it.taxonId}" },
+            ) { taxon ->
                 ListItem(
                     headlineContent = { Text(taxon.commonName ?: taxon.scientificName) },
                     supportingContent = {
