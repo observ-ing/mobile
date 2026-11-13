@@ -769,10 +769,7 @@ fn taxon_search_drops_repeated_results() {
         .iter()
         .map(|t| t.taxon_id.clone())
         .collect();
-    assert_eq!(
-        ids,
-        vec![Some("gbif:1".into()), Some("gbif:2".into())]
-    );
+    assert_eq!(ids, vec![Some("gbif:1".into()), Some("gbif:2".into())]);
 }
 
 #[test]

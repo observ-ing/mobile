@@ -809,15 +809,13 @@ impl App for Observing {
                 // The search can return the same record twice; the shells
                 // key their result lists by the record, so repeats have to
                 // go. Distinct taxa that share a scientific name stay.
-                let mut seen = Vec::with_capacity(model.taxon_results.capacity());
-                model.taxon_results = result.map(|r| r.results).unwrap_or_default();
-                model.taxon_results.retain(|taxon| {
-                    if seen.contains(taxon) {
-                        return false;
+                let results = result.map(|r| r.results).unwrap_or_default();
+                model.taxon_results = Vec::with_capacity(results.len());
+                for taxon in results {
+                    if !model.taxon_results.contains(&taxon) {
+                        model.taxon_results.push(taxon);
                     }
-                    seen.push(taxon.clone());
-                    true
-                });
+                }
                 render()
             }
             Event::Stored => Command::done(),
