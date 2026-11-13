@@ -23,6 +23,7 @@ not checked in.
 make test      # core unit tests
 make ios       # generate code and ios/Observing.xcodeproj, then build in Xcode
 make android   # generate code and build android/app/build/outputs/apk/debug
+make android install  # build and install on connected devices (or ANDROID_SERIAL)
 ```
 
 ## How things work
