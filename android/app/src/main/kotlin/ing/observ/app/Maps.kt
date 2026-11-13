@@ -11,11 +11,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
-import org.maplibre.android.offline.OfflineManager
 
 /** The same basemaps the observ.ing website uses. */
 fun mapStyle(dark: Boolean): String {
@@ -38,10 +36,6 @@ fun MapLibreView(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val holder = remember { arrayOfNulls<MapLibreMap>(1) }
     val mapView = remember {
-        MapLibre.getInstance(context)
-        // Let the map keep more of the tiles it has shown, so places already
-        // looked at still draw offline.
-        OfflineManager.getInstance(context).setMaximumAmbientCacheSize(256L shl 20, null)
         // Draw into a TextureView. The default SurfaceView sits in its own
         // window layer, so it ignores the alpha of navigation transitions:
         // the map would cover the outgoing screen at once on the way in and

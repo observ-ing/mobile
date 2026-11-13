@@ -55,10 +55,16 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import coil3.compose.AsyncImage
 import ing.observ.app.types.OccurrenceView
+import org.maplibre.android.MapLibre
+import org.maplibre.android.offline.OfflineManager
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MapLibre.getInstance(this)
+        // Let maps keep more of the tiles they have shown, so places already
+        // looked at still draw offline.
+        OfflineManager.getInstance(this).setMaximumAmbientCacheSize(256L shl 20, null)
         enableEdgeToEdge()
         setContent { ObservingTheme { App() } }
     }
