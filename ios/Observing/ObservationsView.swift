@@ -3,97 +3,56 @@ import PhotosUI
 import SharedTypes
 import SwiftUI
 
-struct MyObservationsView: View {
+/// Observations on this device that haven't uploaded yet, shown as a sheet
+/// over Explore. Closes itself once the last one is gone.
+struct QueueView: View {
     @Environment(Core.self) private var core
-    @State private var path = NavigationPath()
-    @State private var showCamera = false
-    @State private var showPicker = false
-    @State private var picked: [PhotosPickerItem] = []
+    @Environment(\.dismiss) private var dismiss
 
     private var waiting: Int {
         core.view.drafts.filter { $0.status == .queued || $0.status == .uploading }.count
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             List {
-                if !core.view.drafts.isEmpty {
-                    Section {
-                        ForEach(core.view.drafts, id: \.id) { draft in
-                            NavigationLink(value: DraftRoute(id: draft.id)) {
-                                DraftRow(draft: draft)
-                            }
-                        }
-                        .onDelete { offsets in
-                            for index in offsets {
-                                core.update(.deleteDraft(id: core.view.drafts[index].id))
-                            }
-                        }
-                    } header: {
-                        Text("On This Device")
-                    } footer: {
-                        if waiting > 0 {
-                            Text(uploadHint)
+                Section {
+                    ForEach(core.view.drafts, id: \.id) { draft in
+                        NavigationLink(value: DraftRoute(id: draft.id)) {
+                            DraftRow(draft: draft)
                         }
                     }
+                    .onDelete { offsets in
+                        for index in offsets {
+                            core.update(.deleteDraft(id: core.view.drafts[index].id))
+                        }
+                    }
+                } header: {
+                    Text("On This Device")
+                } footer: {
+                    Text(waiting > 0
+                        ? uploadHint
+                        : "These stay on this device until you upload them.")
                 }
-                Section("Uploaded") {
-                    if !core.view.signedIn {
-                        Text("Sign in on the Account tab to upload and see your observations.")
-                            .foregroundStyle(.secondary)
-                    } else if core.view.mine.isEmpty {
-                        Text(core.view.online ? "Nothing uploaded yet." : "Offline.")
-                            .foregroundStyle(.secondary)
+                Section {
+                    Button("Try Uploading Now", systemImage: "arrow.clockwise") {
+                        core.update(.syncNow)
                     }
-                    ForEach(core.view.mine, id: \.uri) { occurrence in
-                        NavigationLink(value: occurrence) {
-                            OccurrenceRow(occurrence: occurrence)
-                        }
-                    }
+                    .disabled(waiting == 0 || !core.view.online || !core.view.signedIn)
                 }
             }
-            .navigationTitle("Observations")
-            .refreshable {
-                core.update(.syncNow)
-                core.update(.loadMine)
-            }
+            .navigationTitle("Upload Queue")
+            .navigationBarTitleDisplayMode(.inline)
+            .refreshable { core.update(.syncNow) }
             .toolbar {
-                Menu("Add", systemImage: "plus") {
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button("Take Photo", systemImage: "camera") { showCamera = true }
-                    }
-                    Button("Choose Photos", systemImage: "photo.on.rectangle") {
-                        showPicker = true
-                    }
-                    Button("No Photo", systemImage: "square.and.pencil") {
-                        open(core.newDraft(photos: [], useDeviceLocation: true))
-                    }
-                }
-            }
-            .fullScreenCover(isPresented: $showCamera) {
-                CameraPicker { data in
-                    guard let photo = core.photos.save(data) else { return }
-                    open(core.newDraft(photos: [photo], useDeviceLocation: true))
-                }
-                .ignoresSafeArea()
-            }
-            .photosPicker(
-                isPresented: $showPicker, selection: $picked, maxSelectionCount: 10,
-                matching: .images
-            )
-            .onChange(of: picked) {
-                guard !picked.isEmpty else { return }
-                let items = picked
-                picked = []
-                Task {
-                    let photos = await core.photos.importItems(items)
-                    guard !photos.isEmpty else { return }
-                    open(core.newDraft(photos: photos, useDeviceLocation: false))
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
             .navigationDestination(for: DraftRoute.self) { DraftEditor(id: $0.id) }
-            .navigationDestination(for: OccurrenceView.self) { OccurrenceDetail(occurrence: $0) }
-            .task(id: core.view.user?.did) { core.update(.loadMine) }
+            .onChange(of: core.view.drafts.isEmpty) { _, empty in
+                if empty { dismiss() }
+            }
         }
     }
 
@@ -102,9 +61,22 @@ struct MyObservationsView: View {
         if !core.view.signedIn { return "\(waiting) will upload after you sign in." }
         return "Uploading \(waiting)."
     }
+}
 
-    private func open(_ id: String) {
-        path.append(DraftRoute(id: id))
+/// A new observation's editor, shown as a sheet over Explore.
+struct DraftSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let id: String
+
+    var body: some View {
+        NavigationStack {
+            DraftEditor(id: id)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { dismiss() }
+                    }
+                }
+        }
     }
 }
 

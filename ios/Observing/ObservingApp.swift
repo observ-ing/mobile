@@ -22,27 +22,16 @@ struct ObservingApp: SwiftUI.App {
     }
 }
 
+/// Explore is the only root screen; the upload queue, account and new
+/// observations are sheets over it.
 struct RootView: View {
-    @Environment(Core.self) private var core
-
     var body: some View {
-        TabView {
-            Tab("Explore", systemImage: "map") {
-                ExploreView()
-            }
-            Tab("Observations", systemImage: "binoculars") {
-                MyObservationsView()
-            }
-            .badge(core.view.drafts.count)
-            Tab("Account", systemImage: "person.crop.circle") {
-                AccountView()
-            }
-        }
+        ExploreView()
     }
 }
 
 /// Opens the editor for the draft with this id.
-struct DraftRoute: Hashable {
+struct DraftRoute: Hashable, Identifiable {
     let id: String
 }
 

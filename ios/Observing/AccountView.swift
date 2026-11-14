@@ -2,8 +2,10 @@ import SharedTypes
 import SwiftUI
 import WebKit
 
+/// Shown as a sheet from the account button on Explore.
 struct AccountView: View {
     @Environment(Core.self) private var core
+    @Environment(\.dismiss) private var dismiss
     @State private var handle = ""
     @State private var authorizeURL: IdentifiedURL?
     @State private var error: String?
@@ -54,6 +56,12 @@ struct AccountView: View {
                 }
             }
             .navigationTitle("Account")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
             .sheet(item: $authorizeURL) { item in
                 NavigationStack {
                     SignInWebView(url: item.url, home: core.baseURL) { token in

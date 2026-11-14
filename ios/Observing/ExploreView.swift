@@ -1,21 +1,50 @@
+import PhotosUI
 import SharedTypes
 import SwiftUI
 
+/// The app's root screen. The top toolbar opens the upload queue, filters and
+/// account; the bottom toolbar switches views, toggles "Yours" and adds an
+/// observation.
 struct ExploreView: View {
     private enum Mode: String, CaseIterable {
         case list = "List"
         case map = "Map"
+
+        var systemImage: String {
+            switch self {
+            case .list: "list.bullet"
+            case .map: "map"
+            }
+        }
     }
 
     @Environment(Core.self) private var core
     @State private var mode = Mode.list
     @State private var showFilters = false
+    @State private var showQueue = false
+    @State private var showAccount = false
+    @State private var showCamera = false
+    @State private var showPicker = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var newDraft: DraftRoute?
     @State private var visibleArea: Bbox?
     @State private var selected: OccurrenceView?
 
+    /// "Yours" has its own toggle, so it doesn't count here.
     private var hasFilters: Bool {
         let filters = core.view.filters
         return filters.taxon != nil || filters.startDate != nil || filters.endDate != nil
+    }
+
+    private var mine: Binding<Bool> {
+        Binding(
+            get: { core.view.filters.mine },
+            set: { on in
+                var filters = core.view.filters
+                filters.mine = on
+                core.update(.setFilters(filters))
+            }
+        )
     }
 
     var body: some View {
@@ -26,29 +55,119 @@ struct ExploreView: View {
                 case .map: map
                 }
             }
+            .softScrollEdges()
             .navigationTitle("Explore")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("View", selection: $mode) {
-                        ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 200)
+            .toolbar { toolbar }
+            .sheet(isPresented: $showFilters) { FiltersView() }
+            .sheet(isPresented: $showQueue) { QueueView() }
+            .sheet(isPresented: $showAccount) { AccountView() }
+            .sheet(item: $newDraft) { DraftSheet(id: $0.id) }
+            .fullScreenCover(isPresented: $showCamera) {
+                CameraPicker { data in
+                    guard let photo = core.photos.save(data) else { return }
+                    open(core.newDraft(photos: [photo], useDeviceLocation: true))
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Filters", systemImage: hasFilters
-                        ? "line.3.horizontal.decrease.circle.fill"
-                        : "line.3.horizontal.decrease.circle") {
-                            showFilters = true
-                        }
+                .ignoresSafeArea()
+            }
+            .photosPicker(
+                isPresented: $showPicker, selection: $picked, maxSelectionCount: 10,
+                matching: .images
+            )
+            .onChange(of: picked) {
+                guard !picked.isEmpty else { return }
+                let items = picked
+                picked = []
+                Task {
+                    let photos = await core.photos.importItems(items)
+                    guard !photos.isEmpty else { return }
+                    open(core.newDraft(photos: photos, useDeviceLocation: false))
                 }
             }
-            .sheet(isPresented: $showFilters) { FiltersView() }
             .navigationDestination(for: OccurrenceView.self) { OccurrenceDetail(occurrence: $0) }
             .navigationDestination(item: $selected) { OccurrenceDetail(occurrence: $0) }
             .navigationDestination(for: DraftRoute.self) { DraftEditor(id: $0.id) }
         }
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        // The mark in place of a title, as the design system asks for
+        // navigation bars. The title stays set for the back button.
+        ToolbarItem(placement: .principal) {
+            Image("Mark")
+                .resizable()
+                .scaledToFit()
+                .frame(height: 28)
+                .accessibilityLabel("Observ.ing")
+        }
+        .withoutSharedBackground()
+        if !core.view.drafts.isEmpty {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    showQueue = true
+                } label: {
+                    // An HStack rather than a Label: toolbars show a Label's
+                    // icon only, and the count needs to be readable.
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up")
+                        Text("\(core.view.drafts.count) to upload")
+                    }
+                }
+                .accessibilityLabel("\(core.view.drafts.count) to upload")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Filters", systemImage: hasFilters
+                ? "line.3.horizontal.decrease.circle.fill"
+                : "line.3.horizontal.decrease") {
+                    showFilters = true
+                }
+        }
+        // Account sits apart from Filters rather than sharing its glass.
+        TopBarFixedSpacer()
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Account", systemImage: core.view.signedIn
+                ? "person.crop.circle.fill"
+                : "person.crop.circle") {
+                    showAccount = true
+                }
+        }
+        ToolbarItem(placement: .bottomBar) {
+            Picker("View", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) {
+                    Label($0.rawValue, systemImage: $0.systemImage)
+                }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+        }
+        // The segmented control draws its own capsule; without this, iOS 26
+        // puts a second glass capsule behind it.
+        .withoutSharedBackground()
+        if core.view.signedIn {
+            ToolbarItem(placement: .bottomBar) {
+                Toggle("Yours", isOn: mine)
+                    .toggleStyle(.button)
+            }
+        }
+        BottomBarSpacer()
+        ToolbarItem(placement: .bottomBar) {
+            Menu("Add Observation", systemImage: "plus") {
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Take Photo", systemImage: "camera") { showCamera = true }
+                }
+                Button("Choose Photos", systemImage: "photo.on.rectangle") {
+                    showPicker = true
+                }
+                Button("No Photo", systemImage: "square.and.pencil") {
+                    open(core.newDraft(photos: [], useDeviceLocation: true))
+                }
+            }
+        }
+    }
+
+    private func open(_ id: String) {
+        newDraft = DraftRoute(id: id)
     }
 
     @ViewBuilder private var status: some View {
@@ -142,6 +261,53 @@ struct ExploreView: View {
     }
 }
 
+/// Pushes the items after it to the trailing end of the bottom toolbar.
+private struct BottomBarSpacer: ToolbarContent {
+    var body: some ToolbarContent {
+        if #available(iOS 26, *) {
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+        } else {
+            ToolbarItem(placement: .bottomBar) { Spacer() }
+        }
+    }
+}
+
+/// Separates the trailing top-bar items on either side of it into their own
+/// glass groups. iOS 18 doesn't group toolbar items, so it needs nothing.
+private struct TopBarFixedSpacer: ToolbarContent {
+    var body: some ToolbarContent {
+        if #available(iOS 26, *) {
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+    }
+}
+
+private extension View {
+    /// Lets content fade under the toolbars, so their glass buttons float
+    /// over it instead of sitting in an edge-to-edge bar. iOS 18 keeps its
+    /// bars: its toolbar buttons aren't glass and need the background.
+    @ViewBuilder func softScrollEdges() -> some View {
+        if #available(iOS 26, *) {
+            scrollEdgeEffectStyle(.soft, for: .all)
+                .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
+        } else {
+            self
+        }
+    }
+}
+
+private extension ToolbarContent {
+    /// Drops the glass background iOS 26 shares between toolbar items, for
+    /// controls that draw their own.
+    @ToolbarContentBuilder func withoutSharedBackground() -> some ToolbarContent {
+        if #available(iOS 26, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
 struct FiltersView: View {
     @Environment(Core.self) private var core
     @Environment(\.dismiss) private var dismiss
@@ -150,10 +316,24 @@ struct FiltersView: View {
     @State private var start = Date()
     @State private var useEnd = false
     @State private var end = Date()
+    @State private var mine = false
 
     var body: some View {
         NavigationStack {
             Form {
+                if core.view.signedIn {
+                    Section {
+                        Picker("Observer", selection: $mine) {
+                            Text("All").tag(false)
+                            Text("Yours").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                    } header: {
+                        Text("Observer")
+                    } footer: {
+                        Text("Same as the Yours button on Explore.")
+                    }
+                }
                 Section {
                     TextField("Scientific name", text: $taxon)
                         .autocorrectionDisabled()
@@ -188,7 +368,9 @@ struct FiltersView: View {
                 }
                 Section {
                     Button("Clear Filters", role: .destructive) {
-                        core.update(.setFilters(Filters(taxon: nil, startDate: nil, endDate: nil)))
+                        core.update(.setFilters(Filters(
+                            taxon: nil, startDate: nil, endDate: nil, mine: false
+                        )))
                         dismiss()
                     }
                 }
@@ -205,7 +387,8 @@ struct FiltersView: View {
                         core.update(.setFilters(Filters(
                             taxon: name.isEmpty ? nil : name,
                             startDate: useStart ? Dates.day(start) : nil,
-                            endDate: useEnd ? Dates.day(end) : nil
+                            endDate: useEnd ? Dates.day(end) : nil,
+                            mine: mine
                         )))
                         dismiss()
                     }
@@ -214,6 +397,7 @@ struct FiltersView: View {
             .onAppear {
                 let filters = core.view.filters
                 taxon = filters.taxon ?? ""
+                mine = filters.mine
                 if let date = Dates.parse(filters.startDate) {
                     useStart = true
                     start = date
