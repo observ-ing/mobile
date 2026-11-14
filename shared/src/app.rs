@@ -560,6 +560,14 @@ impl App for Observing {
                 Command::all([locate, model.persist_drafts(), render()])
             }
             Event::EditOccurrence { id, uri } => {
+                // An edit not yet sent holds changes the server doesn't have,
+                // so pick it up again, under the id the shell is opening.
+                if let Some(unsent) = model.drafts.iter_mut().find(|d| {
+                    d.remote_uri.as_deref() == Some(&uri) && d.status != DraftStatus::Uploading
+                }) {
+                    unsent.id = id;
+                    return Command::all([model.persist_drafts(), render()]);
+                }
                 let Some(occurrence) = model
                     .mine
                     .iter()
@@ -569,9 +577,6 @@ impl App for Observing {
                     return Command::done();
                 };
                 let draft = occurrence.to_draft(id);
-                model.drafts.retain(|d| {
-                    d.remote_uri.as_deref() != Some(&uri) || d.status == DraftStatus::Uploading
-                });
                 model.drafts.push(draft);
                 Command::all([model.persist_drafts(), render()])
             }

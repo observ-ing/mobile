@@ -893,3 +893,34 @@ fn a_draft_that_cannot_be_sent_fails_and_the_queue_moves_on() {
     };
     assert_eq!(photo_paths, &vec!["d2.jpg".to_string()]);
 }
+
+#[test]
+fn editing_an_occurrence_again_resumes_its_unsent_edit() {
+    let mut shell = started(Some("tok"), false);
+    shell.answer_storage();
+    shell.send(Event::ExploreCacheLoaded(Some(
+        serde_json::to_vec(&json!({"occurrences": [
+            occurrence("at://me/occ/1", "Quercus agrifolia", None)
+        ]}))
+        .unwrap(),
+    )));
+    shell.send(Event::EditOccurrence {
+        id: "e1".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    shell.send(Event::AddPhotos {
+        id: "e1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+
+    shell.send(Event::EditOccurrence {
+        id: "e2".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    let drafts = shell.view().drafts;
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, "e2");
+    assert_eq!(drafts[0].photos, vec!["new.jpg"]);
+    assert!(shell.deleted_files().is_empty());
+}
