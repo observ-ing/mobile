@@ -109,6 +109,10 @@ pub struct Filters {
     pub taxon: Option<String>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    /// Only the signed-in user's occurrences ("Yours"). Ignored while no one
+    /// is signed in.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 #[derive(Facet, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]

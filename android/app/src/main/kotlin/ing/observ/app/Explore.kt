@@ -284,11 +284,15 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End)) {
                 TextButton(onClick = {
-                    core.update(Event.SetFilters(Filters(null, null, null)))
+                    core.update(Event.SetFilters(Filters(null, null, null, false)))
                     onDismiss()
                 }) { Text("Clear") }
                 Button(onClick = {
-                    core.update(Event.SetFilters(Filters(taxon.trim().ifEmpty { null }, start, end)))
+                    // "Yours" isn't in this sheet yet, so keep whatever it was.
+                    val mine = core.view.filters.mine
+                    core.update(
+                        Event.SetFilters(Filters(taxon.trim().ifEmpty { null }, start, end, mine))
+                    )
                     onDismiss()
                 }) { Text("Apply") }
             }

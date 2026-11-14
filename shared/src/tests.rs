@@ -620,7 +620,7 @@ fn explore_filters_are_sent_to_the_feed_and_pages_append() {
     shell.send(Event::SetFilters(Filters {
         taxon: Some("Quercus agrifolia".into()),
         start_date: Some("2026-01-01".into()),
-        end_date: None,
+        ..Filters::default()
     }));
     assert!(shell.view().explore_loading);
     let url = shell.http_urls().pop().unwrap();
@@ -661,6 +661,7 @@ fn searching_a_map_area_applies_taxon_and_date_filters_on_the_device() {
         taxon: Some("quercus".into()),
         start_date: Some("2026-06-01".into()),
         end_date: Some("2026-06-30".into()),
+        ..Filters::default()
     }));
     shell.answer_json("/api/feeds/explore", json!({"occurrences": []}));
     shell.send(Event::SearchArea(Some(Bbox {
@@ -688,6 +689,75 @@ fn searching_a_map_area_applies_taxon_and_date_filters_on_the_device() {
     assert_eq!(uris, vec!["at://a/in"]);
     assert!(!view.can_load_more);
     assert!(view.area.is_some());
+}
+
+#[test]
+fn yours_asks_the_feed_for_the_signed_in_users_occurrences() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        taxon: Some("quercus".into()),
+        mine: true,
+        ..Filters::default()
+    }));
+    assert_eq!(
+        shell.http_urls().pop().unwrap(),
+        "https://observ.ing/api/feeds/explore?limit=30&taxon=quercus&observer=did%3Aplc%3Ame"
+    );
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None)],
+            "cursor": "c|1"}),
+    );
+    shell.send(Event::LoadMoreExplore);
+    assert!(
+        shell
+            .http_urls()
+            .pop()
+            .unwrap()
+            .ends_with("&observer=did%3Aplc%3Ame&cursor=c%7C1")
+    );
+}
+
+#[test]
+fn yours_keeps_only_the_signed_in_users_occurrences_in_a_map_area() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": []}));
+    shell.send(Event::SearchArea(Some(Bbox {
+        min_lat: 37.0,
+        min_lng: -123.0,
+        max_lat: 38.0,
+        max_lng: -122.0,
+    })));
+    let mut theirs = occurrence("at://b/1", "Quercus agrifolia", None);
+    theirs["observer"] = json!({"did": "did:plc:someone", "handle": "someone.test"});
+    shell.answer_json(
+        "/api/occurrences/bbox",
+        json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None), theirs]}),
+    );
+    let uris: Vec<String> = shell.view().explore.into_iter().map(|o| o.uri).collect();
+    assert_eq!(uris, vec!["at://a/1"]);
+}
+
+#[test]
+fn signing_out_turns_off_yours_and_reloads_explore() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": []}));
+    shell.send(Event::SignedOut);
+    assert!(!shell.view().filters.mine);
+    assert!(
+        shell
+            .http_urls()
+            .iter()
+            .any(|u| u == "https://observ.ing/api/feeds/explore?limit=30")
+    );
 }
 
 #[test]

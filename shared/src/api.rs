@@ -110,8 +110,11 @@ impl Occurrence {
     /// takes no taxon or date parameters, so map-area results are filtered
     /// here the way `/api/feeds/explore` filters on the server: scientific
     /// name prefix (case-insensitive), and undated occurrences never match a
-    /// date filter.
-    pub fn matches(&self, filters: &Filters) -> bool {
+    /// date filter. `observer`, a DID, keeps only that user's occurrences.
+    pub fn matches(&self, filters: &Filters, observer: Option<&str>) -> bool {
+        if observer.is_some_and(|did| did != self.observer.did) {
+            return false;
+        }
         if let Some(taxon) = filters.taxon.as_deref().filter(|t| !t.is_empty()) {
             let name = self
                 .effective_taxonomy
@@ -185,12 +188,19 @@ fn encode(value: &str) -> String {
     out
 }
 
-pub fn explore_url(base: &str, filters: &Filters, cursor: Option<&str>) -> String {
+/// `observer`, a DID, limits the feed to that user's occurrences.
+pub fn explore_url(
+    base: &str,
+    filters: &Filters,
+    observer: Option<&str>,
+    cursor: Option<&str>,
+) -> String {
     let mut url = format!("{base}/api/feeds/explore?limit={PAGE_SIZE}");
     let params = [
         ("taxon", filters.taxon.as_deref()),
         ("startDate", filters.start_date.as_deref()),
         ("endDate", filters.end_date.as_deref()),
+        ("observer", observer),
         ("cursor", cursor),
     ];
     for (name, value) in params {

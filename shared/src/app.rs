@@ -339,10 +339,26 @@ impl Model {
         file_request(FileOperation::Delete { photo_paths }).then_send(|_| Event::Stored)
     }
 
-    fn sign_out(&mut self) {
+    /// Signs out, and reloads explore if it was showing only this user's
+    /// occurrences.
+    fn sign_out(&mut self) -> Command<Effect, Event> {
         self.token = None;
         self.user = None;
         self.mine.clear();
+        if self.filters.mine {
+            self.filters.mine = false;
+            return self.reload_explore();
+        }
+        Command::done()
+    }
+
+    /// The DID explore is limited to, when "Yours" is on and someone is
+    /// signed in.
+    fn observer(&self) -> Option<&str> {
+        self.user
+            .as_ref()
+            .filter(|_| self.filters.mine)
+            .map(|u| u.did.as_str())
     }
 
     /// The draft with this id, unless it is mid-upload.
@@ -421,7 +437,7 @@ impl Model {
         self.explore_loading = true;
         let url = match &self.area {
             Some(area) => api::bbox_url(&self.base_url, area),
-            None => api::explore_url(&self.base_url, &self.filters, None),
+            None => api::explore_url(&self.base_url, &self.filters, self.observer(), None),
         };
         let generation = self.explore_generation;
         let fetch = self.get(url, move |result| Event::GotExplore {
@@ -528,8 +544,8 @@ impl App for Observing {
                         .then_send(|_| Event::Stored),
                     _ => Command::done(),
                 };
-                model.sign_out();
-                Command::all([logout, render()])
+                let reload = model.sign_out();
+                Command::all([logout, reload, render()])
             }
 
             Event::NewDraft {
@@ -702,7 +718,7 @@ impl App for Observing {
                     }
                     FileResult::Response { status: 401, .. } => {
                         model.drafts[index].status = DraftStatus::Queued;
-                        model.sign_out();
+                        commands.push(model.sign_out());
                     }
                     FileResult::Response { status, body } => {
                         model.drafts[index].status =
@@ -749,8 +765,7 @@ impl App for Observing {
                 Command::all([model.sync(), render()])
             }
             Event::GotUser(Ok(MeResponse { user: None }) | Err(ApiError::Unauthorized)) => {
-                model.sign_out();
-                render()
+                Command::all([model.sign_out(), render()])
             }
             // Unreachable server: keep the token and try again when online.
             Event::GotUser(Err(_)) => Command::done(),
@@ -772,7 +787,12 @@ impl App for Observing {
                     return Command::done();
                 }
                 model.explore_loading = true;
-                let url = api::explore_url(&model.base_url, &model.filters, Some(&cursor));
+                let url = api::explore_url(
+                    &model.base_url,
+                    &model.filters,
+                    model.observer(),
+                    Some(&cursor),
+                );
                 let generation = model.explore_generation;
                 let fetch = model.get(url, move |result| Event::GotExplore {
                     generation,
@@ -799,7 +819,8 @@ impl App for Observing {
                 };
                 let mut occurrences = list.occurrences;
                 if model.area.is_some() {
-                    occurrences.retain(|o| o.matches(&model.filters));
+                    let observer = model.observer();
+                    occurrences.retain(|o| o.matches(&model.filters, observer));
                     model.cursor = None;
                 } else {
                     model.cursor = list.cursor;
