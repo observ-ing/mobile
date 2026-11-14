@@ -497,6 +497,11 @@ impl App for Observing {
                 Command::all(commands)
             }
             Event::ConnectivityChanged { online } => {
+                // Shells can report the same state more than once, as when
+                // the device switches networks.
+                if online == model.online {
+                    return Command::done();
+                }
                 model.online = online;
                 if !online {
                     return render();

@@ -976,3 +976,10 @@ fn a_device_location_asked_for_leaves_a_queued_draft_queued() {
     );
     assert_eq!(draft.status, DraftStatus::Queued);
 }
+
+#[test]
+fn a_repeated_connectivity_report_changes_nothing() {
+    let mut shell = signed_in();
+    shell.send(Event::ConnectivityChanged { online: true });
+    assert!(shell.effects.is_empty(), "{:?}", shell.effects);
+}
