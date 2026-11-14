@@ -66,7 +66,13 @@ fun AccountScreen(core: Core, navigation: NavHostController) {
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { authorizationUrl(name) } }
             starting = false
-            result.onSuccess { authorizeUrl = it }
+            result.onSuccess {
+                // A cookie left from an earlier session would be taken for
+                // the new one as soon as the web view is back on observ.ing,
+                // before the callback replaces it.
+                forgetSessionCookie()
+                authorizeUrl = it
+            }
                 .onFailure { error = it.message ?: "Couldn't start the sign-in." }
         }
     }

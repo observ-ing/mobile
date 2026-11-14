@@ -114,7 +114,13 @@ class Core(application: Application) : AndroidViewModel(application) {
 
     private fun process(request: Request) {
         when (val effect = request.effect) {
-            is Effect.Render -> view = ViewModel.bincodeDeserialize(ffi.view())
+            is Effect.Render -> {
+                val wasSignedIn = view.signedIn
+                view = ViewModel.bincodeDeserialize(ffi.view())
+                // The core signs out by itself when the server rejects the
+                // token, so a stored one would only be rejected again.
+                if (wasSignedIn && !view.signedIn) preferences.edit().remove(TOKEN).apply()
+            }
             is Effect.Http -> resolveAsync(request) { http(effect.value).bincodeSerialize() }
             is Effect.KeyValue -> resolveAsync(request, storageDispatcher) {
                 keyValue(effect.value).bincodeSerialize()

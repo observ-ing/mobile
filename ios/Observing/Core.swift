@@ -63,8 +63,12 @@ final class Core {
         let id = request.id
         switch request.effect {
         case .render:
+            let wasSignedIn = view.signedIn
             // swiftlint:disable:next force_try
             view = try! .bincodeDeserialize(input: [UInt8](ffi.view()))
+            // The core signs out by itself when the server rejects the
+            // token, so a stored one would only be rejected again.
+            if wasSignedIn && !view.signedIn { Keychain.token = nil }
         case let .http(http):
             Task {
                 let result = await HTTPClient.perform(http)

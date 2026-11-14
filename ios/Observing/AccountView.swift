@@ -23,7 +23,7 @@ struct AccountView: View {
                     }
                     Section {
                         Button("Sign Out", role: .destructive) {
-                            SignInWebView.forgetSession()
+                            Task { await SignInWebView.forgetSession() }
                             core.signOut()
                         }
                     } footer: {
@@ -91,6 +91,10 @@ struct AccountView: View {
                 let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
                 if (response as? HTTPURLResponse)?.statusCode == 200,
                    let string = body?["url"] as? String, let url = URL(string: string) {
+                    // A cookie left from an earlier session would be taken
+                    // for the new one as soon as the web view is back on
+                    // observ.ing, before the callback replaces it.
+                    await SignInWebView.forgetSession()
                     authorizeURL = IdentifiedURL(url: url)
                 } else {
                     error = body?["error"] as? String ?? "Couldn't start the sign-in."
@@ -117,12 +121,10 @@ struct SignInWebView: UIViewRepresentable {
     let home: URL
     let onToken: (String) -> Void
 
-    static func forgetSession() {
+    static func forgetSession() async {
         let store = WKWebsiteDataStore.default().httpCookieStore
-        store.getAllCookies { cookies in
-            for cookie in cookies where cookie.name == cookieName {
-                store.delete(cookie)
-            }
+        for cookie in await store.allCookies() where cookie.name == cookieName {
+            await store.deleteCookie(cookie)
         }
     }
 
