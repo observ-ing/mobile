@@ -159,7 +159,7 @@ private fun authorizationUrl(handle: String): String {
     val url = URL("$BASE_URL/oauth/login?handle=${Uri.encode(handle)}")
     val connection = url.openConnection() as HttpURLConnection
     val status = connection.responseCode
-    val body = (connection.errorStream ?: connection.inputStream).use { it.readBytes() }
+    val body = connection.responseBody()
     val json = runCatching { JSONObject(body.decodeToString()) }.getOrNull()
     if (status == 200) json?.optString("url")?.takeIf(String::isNotEmpty)?.let { return it }
     error(json?.optString("error")?.takeIf(String::isNotEmpty) ?: "Couldn't start the sign-in.")

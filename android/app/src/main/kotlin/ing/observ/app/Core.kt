@@ -68,6 +68,14 @@ import org.json.JSONObject
 const val BASE_URL = "https://observ.ing"
 
 /**
+ * The response body, empty if there is none. For an error status with no
+ * body, `errorStream` is null and `inputStream` throws, which would make a
+ * bare 401 look like a dropped connection.
+ */
+fun HttpURLConnection.responseBody(): ByteArray =
+    (if (responseCode >= 400) errorStream else inputStream)?.use { it.readBytes() } ?: ByteArray(0)
+
+/**
  * Owns the shared Rust core: sends it events, carries out the effects it asks
  * for, and publishes its view model to Compose. There is one for the whole
  * process (see [ObservingApp]), so work it starts, such as an upload, still
@@ -210,7 +218,7 @@ class Core(application: Application) {
             connection.outputStream.use { it.write(request.body.content) }
         }
         val status = connection.responseCode
-        val body = (connection.errorStream ?: connection.inputStream).use { it.readBytes() }
+        val body = connection.responseBody()
         val headers = connection.headerFields.filterKeys { it != null }
             .flatMap { (name, values) -> values.map { HttpHeader(name, it) } }
         HttpResult.Ok(HttpResponse(status.toUShort(), headers, Bytes(body)))
@@ -402,7 +410,7 @@ class PhotoStore(private val context: Context) {
             out.write(after)
         }
         val status = connection.responseCode
-        val text = (connection.errorStream ?: connection.inputStream).use { it.readBytes() }
+        val text = connection.responseBody()
         FileResult.Response(status.toUShort(), text.decodeToString())
     } catch (error: JSONException) {
         FileResult.Unsendable("Invalid request")
