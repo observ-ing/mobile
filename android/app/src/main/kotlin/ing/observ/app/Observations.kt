@@ -92,24 +92,28 @@ class PhotoSources(val takePhoto: () -> Unit, val choosePhotos: () -> Unit)
 fun rememberPhotoSources(core: Core, onPhotos: (List<NewPhoto>, fromCamera: Boolean) -> Unit): PhotoSources {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<File?>(null) }
-    fun save(uris: List<Uri>, fromCamera: Boolean) {
+    // The camera file's path is saved with the screen: the system can
+    // recreate the activity, or end the app's process, while the camera is
+    // open, and the result still has to find the photo.
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    fun save(uris: List<Uri>, fromCamera: Boolean, done: () -> Unit = {}) {
         scope.launch {
             val photos = withContext(Dispatchers.IO) { uris.mapNotNull(core.photos::save) }
-            if (fromCamera) pending?.delete()
+            done()
             if (photos.isNotEmpty()) onPhotos(photos, fromCamera)
         }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        val file = pending
-        if (taken && file != null) save(listOf(Uri.fromFile(file)), true)
+        val file = pending?.let(::File) ?: return@rememberLauncherForActivityResult
+        pending = null
+        if (taken) save(listOf(Uri.fromFile(file)), true) { file.delete() } else file.delete()
     }
     val picker = rememberLauncherForActivityResult(
         PickMultipleVisualMedia(10),
     ) { uris -> save(uris, false) }
     return PhotoSources(
         takePhoto = {
-            val file = core.photos.cameraFile().also { pending = it }
+            val file = core.photos.cameraFile().also { pending = it.path }
             camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
         },
         choosePhotos = {
