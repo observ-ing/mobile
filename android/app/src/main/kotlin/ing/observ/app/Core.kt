@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
 import org.json.JSONObject
 
 const val BASE_URL = "https://observ.ing"
@@ -349,7 +350,7 @@ class PhotoStore(private val context: Context) {
     private fun submit(operation: FileOperation.Submit): FileResult = try {
         val photos = operation.photoPaths.map(::file)
         if (photos.any { !it.exists() }) {
-            return FileResult.Failed("A photo is missing from this device.")
+            return FileResult.Unsendable("A photo is missing from this device.")
         }
         // Mark where the images go, then split the JSON around the mark.
         val marker = UUID.randomUUID().toString()
@@ -393,6 +394,8 @@ class PhotoStore(private val context: Context) {
         val status = connection.responseCode
         val text = (connection.errorStream ?: connection.inputStream).use { it.readBytes() }
         FileResult.Response(status.toUShort(), text.decodeToString())
+    } catch (error: JSONException) {
+        FileResult.Unsendable("Invalid request")
     } catch (error: IOException) {
         FileResult.Failed(error.message ?: "Network error")
     }

@@ -94,12 +94,12 @@ final class PhotoStore: Sendable {
         guard let endpoint = URL(string: url),
               var body = try? JSONSerialization.jsonObject(with: Data(json.utf8))
               as? [String: Any]
-        else { return .failed(message: "Invalid request") }
+        else { return .unsendable(message: "Invalid request") }
         if !photoPaths.isEmpty {
             var images: [[String: String]] = []
             for path in photoPaths {
                 guard let data = try? Data(contentsOf: self.url(path)) else {
-                    return .failed(message: "A photo is missing from this device.")
+                    return .unsendable(message: "A photo is missing from this device.")
                 }
                 images.append(["data": data.base64EncodedString(), "mimeType": "image/jpeg"])
             }

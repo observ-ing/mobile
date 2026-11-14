@@ -676,6 +676,9 @@ impl App for Observing {
                         model.drafts[index].status =
                             DraftStatus::Failed(server_message(status, &body));
                     }
+                    FileResult::Unsendable { message } => {
+                        model.drafts[index].status = DraftStatus::Failed(message);
+                    }
                     // No answer: leave it queued until the connection is
                     // back or the user asks, rather than retrying in a loop.
                     FileResult::Failed { .. } | FileResult::Deleted => {

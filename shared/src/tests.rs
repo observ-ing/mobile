@@ -868,3 +868,28 @@ fn a_finished_upload_reloads_the_users_occurrences() {
     assert_eq!(view.mine[0].remarks.as_deref(), Some("moved"));
     assert_eq!(view.explore[0].remarks.as_deref(), Some("moved"));
 }
+
+#[test]
+fn a_draft_that_cannot_be_sent_fails_and_the_queue_moves_on() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    new_located_draft(&mut shell, "d2");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    shell.send(Event::SubmitDraft { id: "d2".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Unsendable {
+            message: "A photo is missing from this device.".into(),
+        })
+        .unwrap();
+    shell.settle();
+    assert_eq!(
+        shell.view().drafts[0].status,
+        DraftStatus::Failed("A photo is missing from this device.".into())
+    );
+    let next = shell.take_upload().expect("the next draft uploads");
+    let FileOperation::Submit { photo_paths, .. } = &next.operation else {
+        panic!()
+    };
+    assert_eq!(photo_paths, &vec!["d2.jpg".to_string()]);
+}

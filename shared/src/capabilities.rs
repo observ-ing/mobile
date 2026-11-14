@@ -73,8 +73,14 @@ pub enum FileResult {
         status: u16,
         body: String,
     },
-    /// The request never got an answer (offline, timeout, unreadable photo).
+    /// The request never got an answer (offline, timeout). Worth trying
+    /// again later.
     Failed {
+        message: String,
+    },
+    /// The request couldn't be made from what is on this device, such as a
+    /// missing photo. Trying again won't help.
+    Unsendable {
         message: String,
     },
     Deleted,
