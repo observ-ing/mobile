@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.util.Base64
+import android.util.Base64OutputStream
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -61,7 +62,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 
 const val BASE_URL = "https://observ.ing"
@@ -301,7 +301,13 @@ class PhotoStore(private val context: Context) {
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = resolver.openInputStream(source)
             ?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
-        val upright = Matrix().apply { postRotate(exif.rotationDegrees.toFloat()) }
+        // Sampling only halves the size, so finish the job by scaling.
+        val scale = minOf(1f, MAX_PIXELS.toFloat() / maxOf(decoded.width, decoded.height))
+        val upright = Matrix()
+            .apply {
+                postScale(scale, scale)
+                postRotate(exif.rotationDegrees.toFloat())
+            }
             .let { Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, it, true) }
         val path = "${UUID.randomUUID()}.jpg"
         file(path).outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }
@@ -335,20 +341,30 @@ class PhotoStore(private val context: Context) {
         is FileOperation.Submit -> submit(operation)
     }
 
+    /**
+     * Send the occurrence with its photos. The body is streamed, each photo
+     * base64-encoded straight from its file, so a large upload never has to
+     * fit in memory.
+     */
     private fun submit(operation: FileOperation.Submit): FileResult = try {
-        val body = JSONObject(operation.json)
-        if (operation.photoPaths.isNotEmpty()) {
-            val images = JSONArray()
-            for (path in operation.photoPaths) {
-                val bytes = file(path).takeIf { it.exists() }?.readBytes()
-                    ?: return FileResult.Failed("A photo is missing from this device.")
-                images.put(
-                    JSONObject()
-                        .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                        .put("mimeType", "image/jpeg"),
-                )
-            }
-            body.put("images", images)
+        val photos = operation.photoPaths.map(::file)
+        if (photos.any { !it.exists() }) {
+            return FileResult.Failed("A photo is missing from this device.")
+        }
+        // Mark where the images go, then split the JSON around the mark.
+        val marker = UUID.randomUUID().toString()
+        val json = JSONObject(operation.json)
+            .apply { if (photos.isNotEmpty()) put("images", marker) }
+            .toString()
+        val (before, after) = json.split("\"$marker\"").let {
+            it[0].toByteArray() to it.getOrElse(1) { "" }.toByteArray()
+        }
+        val imageStart = "{\"data\":\"".toByteArray()
+        val imageEnd = "\",\"mimeType\":\"image/jpeg\"}".toByteArray()
+        val length = before.size + after.size + if (photos.isEmpty()) 0L else {
+            // "[", the images with commas between them, and "]".
+            photos.sumOf { 4 * ((it.length() + 2) / 3) + imageStart.size + imageEnd.size } +
+                photos.size + 1
         }
         val connection = URL(operation.url).openConnection() as HttpURLConnection
         connection.requestMethod = operation.method
@@ -357,7 +373,23 @@ class PhotoStore(private val context: Context) {
         connection.setRequestProperty("Authorization", "Bearer ${operation.token}")
         connection.setRequestProperty("Content-Type", "application/json")
         connection.doOutput = true
-        connection.outputStream.use { it.write(body.toString().toByteArray()) }
+        connection.setFixedLengthStreamingMode(length)
+        connection.outputStream.buffered().use { out ->
+            out.write(before)
+            if (photos.isNotEmpty()) {
+                out.write('['.code)
+                photos.forEachIndexed { index, photo ->
+                    if (index > 0) out.write(','.code)
+                    out.write(imageStart)
+                    Base64OutputStream(out, Base64.NO_WRAP or Base64.NO_CLOSE).use { encoder ->
+                        photo.inputStream().use { it.copyTo(encoder) }
+                    }
+                    out.write(imageEnd)
+                }
+                out.write(']'.code)
+            }
+            out.write(after)
+        }
         val status = connection.responseCode
         val text = (connection.errorStream ?: connection.inputStream).use { it.readBytes() }
         FileResult.Response(status.toUShort(), text.decodeToString())
