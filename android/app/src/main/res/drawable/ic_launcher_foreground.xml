@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mark from docs/design/logos/mark.svg, in white, scaled to sit inside the
-     adaptive icon's 66dp safe zone. -->
+<!-- The mark from docs/design/logos/mark.svg, in white, scaled to clear the
+     72dp circular mask with the margin other launcher icons use. The path's
+     bounding box is centered on (100.61, 100.18); 0.47 puts the mark at about
+     63% of the visible width. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:scaleX="0.62"
-        android:scaleY="0.62"
+        android:scaleX="0.47"
+        android:scaleY="0.47"
         android:translateX="54"
         android:translateY="54">
         <group
-            android:translateX="-100"
-            android:translateY="-100">
+            android:translateX="-100.61"
+            android:translateY="-100.18">
             <path
                 android:fillColor="#FFFFFF"
                 android:pathData="m 79.777369,56.577878 c 47.951461,1.550208 68.835671,30.16656 62.652341,85.851572 -14.24877,1.5822 -26.72542,1.39198 -37.42969,-0.57031 v -20.33985 c 9.76015,-2.28401 17.09571,-11.09373 17.09571,-21.519537 0,-12.143644 -9.95206,-22.095703 -22.09571,-22.095703 -12.143641,0 -22.095701,9.952059 -22.095701,22.095703 0,10.425797 7.33557,19.235517 17.0957,21.519537 v 17.82422 c -29.91697,-9.8179 -42.39303,-37.07522 -37.42968,-81.773445 7.955,-0.883333 15.35682,-1.213645 22.20703,-0.992187 z M 100.00002,87.90405 c 6.73925,0 12.09571,5.35646 12.09571,12.095703 0,6.739247 -5.35646,12.095707 -12.09571,12.095707 -6.739241,0 -12.095701,-5.35646 -12.095701,-12.095707 0,-6.739243 5.35646,-12.095703 12.095701,-12.095703 z" />
