@@ -19,8 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.exifinterface.media.ExifInterface
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import com.novi.serde.Bytes
 import ing.observ.app.shared.CoreFfi
 import ing.observ.app.types.Effect
@@ -57,7 +55,9 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -69,11 +69,14 @@ const val BASE_URL = "https://observ.ing"
 
 /**
  * Owns the shared Rust core: sends it events, carries out the effects it asks
- * for, and publishes its view model to Compose.
+ * for, and publishes its view model to Compose. There is one for the whole
+ * process (see [ObservingApp]), so work it starts, such as an upload, still
+ * reports back after the activity finishes.
  */
-class Core(application: Application) : AndroidViewModel(application) {
+class Core(application: Application) {
     private val ffi = CoreFfi()
-    private val context: Context get() = getApplication()
+    private val context: Context = application
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val preferences = application.getSharedPreferences("session", Context.MODE_PRIVATE)
     val photos = PhotoStore(application)
     private val storage = File(application.filesDir, "store").apply { mkdirs() }
@@ -94,6 +97,7 @@ class Core(application: Application) : AndroidViewModel(application) {
     init {
         val connectivity = application.getSystemService(ConnectivityManager::class.java)
         update(Event.Started(preferences.getString(TOKEN, null), connectivity.activeNetwork != null, null))
+        // Registered for as long as the process lives, like the core itself.
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = connectivityChanged(true)
             override fun onLost(network: Network) = connectivityChanged(false)
@@ -101,7 +105,7 @@ class Core(application: Application) : AndroidViewModel(application) {
     }
 
     private fun connectivityChanged(online: Boolean) {
-        viewModelScope.launch {
+        scope.launch {
             if (view.online != online) update(Event.ConnectivityChanged(online))
         }
     }
@@ -125,7 +129,7 @@ class Core(application: Application) : AndroidViewModel(application) {
             is Effect.KeyValue -> resolveAsync(request, storageDispatcher) {
                 keyValue(effect.value).bincodeSerialize()
             }
-            is Effect.Location -> viewModelScope.launch {
+            is Effect.Location -> scope.launch {
                 handle(ffi.resolve(request.id, currentLocation().bincodeSerialize()))
             }
             is Effect.File -> resolveAsync(request) { photos.perform(effect.value).bincodeSerialize() }
@@ -138,7 +142,7 @@ class Core(application: Application) : AndroidViewModel(application) {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         work: () -> ByteArray,
     ) {
-        viewModelScope.launch {
+        scope.launch {
             val output = withContext(dispatcher) { work() }
             handle(ffi.resolve(request.id, output))
         }

@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -73,7 +72,8 @@ class MainActivity : ComponentActivity() {
         // looked at still draw offline.
         OfflineManager.getInstance(this).setMaximumAmbientCacheSize(256L shl 20, null)
         enableEdgeToEdge()
-        setContent { ObservingTheme { App() } }
+        val core = (application as ObservingApp).core
+        setContent { ObservingTheme { App(core) } }
     }
 }
 
@@ -100,7 +100,7 @@ private enum class Tab(val route: String, val label: String) {
 private const val TRANSITION_MILLIS = 300
 
 @Composable
-fun App(core: Core = viewModel()) {
+fun App(core: Core) {
     val navigation = rememberNavController()
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
