@@ -247,7 +247,23 @@ enum Dates {
         return formatter
     }()
 
-    static func iso(_ date: Date) -> String { internet.string(from: date) }
+    /// ISO 8601 with the offset of `zone`, the device's own by default.
+    /// The formatter would otherwise write UTC, which moves evening
+    /// observations onto the next day.
+    static func iso(_ date: Date, in zone: TimeZone = .current) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = zone
+        return formatter.string(from: date)
+    }
+
+    /// The time zone for an offset such as `-08:00`.
+    static func zone(offset: String) -> TimeZone? {
+        let parts = offset.dropFirst().split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2, let sign = offset.first, "+-".contains(sign) else { return nil }
+        let seconds = parts[0] * 3600 + parts[1] * 60
+        return TimeZone(secondsFromGMT: sign == "-" ? -seconds : seconds)
+    }
 
     static func day(_ date: Date) -> String { day.string(from: date) }
 

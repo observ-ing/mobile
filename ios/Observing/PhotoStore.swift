@@ -66,12 +66,13 @@ final class PhotoStore: Sendable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         // EXIF times are local to where the photo was taken. Use the recorded
         // offset when there is one, else assume the device's time zone.
-        if let offset = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String {
+        if let offset = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String,
+           let zone = Dates.zone(offset: offset) {
             formatter.dateFormat = "yyyy:MM:dd HH:mm:ssxxx"
-            return formatter.date(from: original + offset).map(Dates.iso)
+            return formatter.date(from: original + offset).map { Dates.iso($0, in: zone) }
         }
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        return formatter.date(from: original).map(Dates.iso)
+        return formatter.date(from: original).map { Dates.iso($0) }
     }
 
     func perform(_ operation: FileOperation) async -> FileResult {
