@@ -20,10 +20,11 @@ not checked in.
 ## Building
 
 ```bash
-make test      # core unit tests
-make ios       # generate code and ios/Observing.xcodeproj, then build in Xcode
-make android   # generate code and build android/app/build/outputs/apk/debug
-make android install  # build and install on connected devices (or ANDROID_SERIAL)
+make test             # core unit tests
+make ios              # generate code and ios/Observing.xcodeproj, then build in Xcode
+make ios-install      # build and install on connected devices (or IOS_DEVICE)
+make android          # generate code and build android/app/build/outputs/apk/debug
+make android-install  # build and install on connected devices (or ANDROID_SERIAL)
 ```
 
 ## How things work

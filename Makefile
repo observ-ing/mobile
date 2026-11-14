@@ -1,6 +1,6 @@
 # Builds the shared Rust core and the generated code each shell needs.
 # Requires: rustup targets for iOS and Android, `cargo install boltffi_cli
-# --version '=0.29.3' --locked`, xcodegen, and the Android NDK.
+# --version '=0.29.3' --locked`, xcodegen, jq, and the Android NDK.
 
 ANDROID_NDK_HOME ?= $(lastword $(sort $(wildcard $(ANDROID_HOME)/ndk/*)))
 export ANDROID_NDK_HOME
@@ -8,11 +8,20 @@ export ANDROID_NDK_HOME
 ADB = $(ANDROID_HOME)/platform-tools/adb
 CODEGEN = cargo run --quiet --package shared --bin codegen --features codegen --
 
-# `install` is a separate goal that acts on the platform named alongside it,
-# as in `make android install`.
-INSTALLING := $(filter install,$(MAKECMDGOALS))
+# The team used to sign a device build, taken from the Apple Development
+# certificate unless IOS_TEAM names another.
+IOS_TEAM ?= $(shell security find-certificate -c "Apple Development" -p 2>/dev/null \
+	| openssl x509 -noout -subject 2>/dev/null \
+	| sed -n 's/.*OU=\([^,]*\).*/\1/p' | head -n 1)
 
-.PHONY: test ios android android-device install
+# UDIDs of connected physical iOS devices, one per line.
+IOS_DEVICES = xcrun devicectl list devices --json-output - 2>/dev/null \
+	| jq -r '.result.devices[] | select(.properties.hardware.platform == "iOS" \
+		and .properties.hardware.reality == "physical" \
+		and .properties.connection.state == "connected") \
+		| .properties.hardware.udid'
+
+.PHONY: test ios ios-install ios-device android android-install android-device
 
 test:
 	cargo test --package shared
@@ -23,22 +32,49 @@ ios:
 	cd shared && boltffi pack apple --release
 	cd ios && xcodegen
 
+# Build the app for a device and install it on every connected device, or only
+# on the one whose UDID is in IOS_DEVICE. Check for a device first so a missing
+# one fails before the slow build.
+ios-install: ios-device ios
+	@test -n "$(IOS_TEAM)" || { echo "No Apple Development signing identity found." \
+		"Sign in to Xcode with an Apple ID, or set IOS_TEAM." >&2; exit 1; }
+	xcodebuild -project ios/Observing.xcodeproj -scheme Observing -configuration Debug \
+		-destination 'generic/platform=iOS' -derivedDataPath ios/build \
+		-allowProvisioningUpdates CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=$(IOS_TEAM) \
+		build
+	@set -e; \
+	app=ios/build/Build/Products/Debug-iphoneos/Observing.app; \
+	if [ -n "$(IOS_DEVICE)" ]; then devices="$(IOS_DEVICE)"; \
+	else devices="$$($(IOS_DEVICES))"; fi; \
+	for device in $$devices; do \
+		echo "Installing on $$device"; \
+		xcrun devicectl device install app --device "$$device" "$$app"; \
+	done
+
+ios-device:
+	@connected="$$($(IOS_DEVICES))"; \
+	if [ -n "$(IOS_DEVICE)" ]; then \
+		echo "$$connected" | grep -qxF "$(IOS_DEVICE)" \
+			|| { echo "No iOS device $(IOS_DEVICE) is connected." \
+				"Plug it in, trust this Mac, and turn on Developer Mode." >&2; exit 1; }; \
+	else \
+		[ -n "$$connected" ] \
+			|| { echo "No iOS device is connected." \
+				"Plug one in, trust this Mac, and turn on Developer Mode." >&2; exit 1; }; \
+	fi
+
 # Kotlin types, the Rust library for each Android ABI, and a debug APK in
-# android/app/build/outputs/apk/debug. When installing, check for a device
-# first so a missing one fails before the slow build.
-android: $(if $(INSTALLING),android-device)
+# android/app/build/outputs/apk/debug.
+android:
 	$(CODEGEN) --language kotlin --output-dir android/generated
 	cd shared && boltffi pack android --release
 	cd android && ./gradlew :app:assembleDebug
 
-# `make android install`: install the debug app on every connected device or
-# running emulator, or only on the one named by ANDROID_SERIAL.
-install:
-ifneq ($(filter android,$(MAKECMDGOALS)),)
+# Install the debug app on every connected device or running emulator, or only
+# on the one named by ANDROID_SERIAL. Check for a device first so a missing one
+# fails before the slow build.
+android-install: android-device android
 	cd android && ./gradlew :app:installDebug
-else
-	@echo "Name the app to install: make android install" >&2; exit 1
-endif
 
 android-device:
 	@$(ADB) devices | awk -v serial="$$ANDROID_SERIAL" \
