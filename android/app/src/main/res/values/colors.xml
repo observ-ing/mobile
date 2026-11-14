@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- primary-main, light. See docs/design/tokens.json. -->
+    <color name="ic_launcher_background">#29A049</color>
+</resources>
