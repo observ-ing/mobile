@@ -924,3 +924,55 @@ fn editing_an_occurrence_again_resumes_its_unsent_edit() {
     assert_eq!(drafts[0].photos, vec!["new.jpg"]);
     assert!(shell.deleted_files().is_empty());
 }
+
+fn resolve_location(shell: &mut Shell, latitude: f64, longitude: f64) {
+    let mut request = shell.take_location_request();
+    request
+        .resolve(LocationResult::Fix(Fix {
+            latitude,
+            longitude,
+            accuracy_meters: Some(12),
+        }))
+        .unwrap();
+    shell.settle();
+}
+
+#[test]
+fn a_late_device_location_keeps_a_location_set_by_hand() {
+    let mut shell = started(None, false);
+    shell.send(Event::NewDraft {
+        id: "d1".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![photo("a.jpg")],
+        use_device_location: true,
+    });
+    shell.send(Event::SetLocation {
+        id: "d1".into(),
+        latitude: 36.0,
+        longitude: -121.0,
+        uncertainty_meters: None,
+    });
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    resolve_location(&mut shell, 37.8, -122.2);
+    let draft = &shell.view().drafts[0];
+    assert_eq!(
+        (draft.latitude, draft.longitude),
+        (Some(36.0), Some(-121.0))
+    );
+    assert_eq!(draft.status, DraftStatus::Queued);
+}
+
+#[test]
+fn a_device_location_asked_for_leaves_a_queued_draft_queued() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::UseDeviceLocation { id: "d1".into() });
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    resolve_location(&mut shell, 37.9, -122.3);
+    let draft = &shell.view().drafts[0];
+    assert_eq!(
+        (draft.latitude, draft.longitude),
+        (Some(37.9), Some(-122.3))
+    );
+    assert_eq!(draft.status, DraftStatus::Queued);
+}

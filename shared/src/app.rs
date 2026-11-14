@@ -163,6 +163,8 @@ pub enum Event {
     GotLocation {
         id: String,
         fix: Option<Fix>,
+        /// The draft's coordinates when the fix was asked for.
+        replacing: (Option<f64>, Option<f64>),
     },
     #[serde(skip)]
     #[facet(skip)]
@@ -553,7 +555,11 @@ impl App for Observing {
                     passthrough: Default::default(),
                 });
                 let locate = if located.is_none() && use_device_location {
-                    current_location().then_send(move |fix| Event::GotLocation { id, fix })
+                    current_location().then_send(move |fix| Event::GotLocation {
+                        id,
+                        fix,
+                        replacing: (None, None),
+                    })
                 } else {
                     Command::done()
                 };
@@ -616,17 +622,33 @@ impl App for Observing {
                 draft.uncertainty_meters = uncertainty_meters;
             }),
             Event::UseDeviceLocation { id } => {
-                current_location().then_send(move |fix| Event::GotLocation { id, fix })
+                let Some(draft) = model.editable(&id) else {
+                    return Command::done();
+                };
+                let replacing = (draft.latitude, draft.longitude);
+                current_location().then_send(move |fix| Event::GotLocation { id, fix, replacing })
             }
-            Event::GotLocation { id, fix } => {
+            Event::GotLocation { id, fix, replacing } => {
                 let Some(fix) = fix else {
                     return Command::done();
                 };
-                model.edit(&id, |draft| {
-                    draft.latitude = Some(fix.latitude);
-                    draft.longitude = Some(fix.longitude);
-                    draft.uncertainty_meters = fix.accuracy_meters;
-                })
+                let Some(draft) = model
+                    .drafts
+                    .iter_mut()
+                    .find(|d| d.id == id && d.status != DraftStatus::Uploading)
+                else {
+                    return Command::done();
+                };
+                // A fix can take a while. If the user has set a location by
+                // then, theirs wins.
+                if (draft.latitude, draft.longitude) != replacing {
+                    return Command::done();
+                }
+                // Not an edit by the user, so a queued draft stays queued.
+                draft.latitude = Some(fix.latitude);
+                draft.longitude = Some(fix.longitude);
+                draft.uncertainty_meters = fix.accuracy_meters;
+                Command::all([model.persist_drafts(), render()])
             }
             Event::SetTaxon { id, taxon } => model.edit(&id, |draft| draft.taxon = taxon),
             Event::SubmitDraft { id } => {
