@@ -4,7 +4,9 @@ import android.os.Bundle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -59,6 +61,7 @@ fun MapLibreView(
     val dark = isSystemInDarkTheme()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val holder = remember { arrayOfNulls<MapLibreMap>(1) }
+    val currentUpdate by rememberUpdatedState(update)
     val state = rememberSaveable(saver = MapState.saver) { MapState(Bundle()) }
     val mapView = remember {
         // Draw into a TextureView. The default SurfaceView sits in its own
@@ -76,6 +79,9 @@ fun MapLibreView(
                 map.setStyle(mapStyle(dark)) {
                     holder[0] = map
                     onReady(map)
+                    // Nothing recomposes when the style loads, so bring the
+                    // map up to date with what the caller has now.
+                    currentUpdate(map)
                 }
             }
         }
