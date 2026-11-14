@@ -1,5 +1,5 @@
 // The Rust core: its native libraries, the Kotlin bindings to them, and the
-// generated types. Everything here comes from `just android` in the repo root.
+// generated types. Everything here comes from `make android` in the repo root.
 plugins {
     alias(libs.plugins.android.library)
 }
