@@ -55,6 +55,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -75,6 +76,13 @@ class Core(application: Application) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("session", Context.MODE_PRIVATE)
     val photos = PhotoStore(application)
     private val storage = File(application.filesDir, "store").apply { mkdirs() }
+
+    /**
+     * Storage work runs one operation at a time, in the order the core asked
+     * for it, so a newer save of a key can't overlap an older one or be
+     * overwritten by it.
+     */
+    private val storageDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     var view: ViewModel by mutableStateOf(ViewModel.bincodeDeserialize(ffi.view()))
         private set
@@ -107,7 +115,9 @@ class Core(application: Application) : AndroidViewModel(application) {
         when (val effect = request.effect) {
             is Effect.Render -> view = ViewModel.bincodeDeserialize(ffi.view())
             is Effect.Http -> resolveAsync(request) { http(effect.value).bincodeSerialize() }
-            is Effect.KeyValue -> resolveAsync(request) { keyValue(effect.value).bincodeSerialize() }
+            is Effect.KeyValue -> resolveAsync(request, storageDispatcher) {
+                keyValue(effect.value).bincodeSerialize()
+            }
             is Effect.Location -> viewModelScope.launch {
                 handle(ffi.resolve(request.id, currentLocation().bincodeSerialize()))
             }
@@ -116,9 +126,13 @@ class Core(application: Application) : AndroidViewModel(application) {
     }
 
     /** Do blocking work off the main thread, then hand the result to the core on it. */
-    private fun resolveAsync(request: Request, work: () -> ByteArray) {
+    private fun resolveAsync(
+        request: Request,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        work: () -> ByteArray,
+    ) {
         viewModelScope.launch {
-            val output = withContext(Dispatchers.IO) { work() }
+            val output = withContext(dispatcher) { work() }
             handle(ffi.resolve(request.id, output))
         }
     }
@@ -152,7 +166,9 @@ class Core(application: Application) : AndroidViewModel(application) {
                     val previous = read(operation.key)
                     val temporary = File(storage, operation.key + ".tmp")
                     temporary.writeBytes(operation.value.map(UByte::toByte).toByteArray())
-                    temporary.renameTo(file(operation.key))
+                    if (!temporary.renameTo(file(operation.key))) {
+                        throw IOException("Couldn't save ${operation.key}")
+                    }
                     KeyValueResponse.Set(previous)
                 }
                 is KeyValueOperation.Delete -> {
