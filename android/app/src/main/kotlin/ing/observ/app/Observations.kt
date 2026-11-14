@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
 
 /**
  * The system camera and photo picker. [onPhotos] gets the photos once they
@@ -567,6 +568,9 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
     val draft = core.view.drafts.firstOrNull { it.id == draftId }
     // Saved so a recreated map keeps the camera the user moved it to.
     var center by rememberSaveable { mutableStateOf<LatLng?>(null) }
+    // A draft with no location opens on the whole world, and its center
+    // is no answer until the user has moved the map.
+    var moved by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -601,7 +605,14 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                             CameraUpdateFactory.newLatLngZoom(LatLng(latitude, longitude), 14.0),
                         )
                     }
-                    map.addOnCameraIdleListener { center = map.cameraPosition.target }
+                    map.addOnCameraMoveStartedListener { reason ->
+                        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                            moved = true
+                        }
+                    }
+                    map.addOnCameraIdleListener {
+                        if (moved || draft?.latitude != null) center = map.cameraPosition.target
+                    }
                 },
             )
             Icon(

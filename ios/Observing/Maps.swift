@@ -178,7 +178,22 @@ private struct CenterMap: UIViewRepresentable {
 
         init(_ parent: CenterMap) { self.parent = parent }
 
-        func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+        private static let gestures: MLNCameraChangeReason = [
+            .gesturePan, .gesturePinch, .gestureRotate, .gestureZoomIn, .gestureZoomOut,
+            .gestureOneFingerZoom, .gestureTilt,
+        ]
+        private var moved = false
+
+        func mapView(
+            _ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason,
+            animated: Bool
+        ) {
+            if !reason.isDisjoint(with: Self.gestures) { moved = true }
+            // With no starting point and no device location, the map shows
+            // the whole world, and its center is no answer until the user
+            // has moved it.
+            guard moved || parent.initial != nil || mapView.userLocation?.location != nil
+            else { return }
             parent.center = mapView.centerCoordinate
         }
     }
