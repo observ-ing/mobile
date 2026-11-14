@@ -781,3 +781,53 @@ fn signing_out_keeps_drafts() {
     assert_eq!(shell.view().user, None);
     assert_eq!(shell.view().drafts.len(), 1);
 }
+
+#[test]
+fn a_photo_is_kept_when_its_draft_is_uploading() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    assert!(shell.take_upload().is_some());
+    shell.send(Event::RemovePhoto {
+        id: "d1".into(),
+        path: "d1.jpg".into(),
+    });
+    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert!(shell.deleted_files().is_empty());
+}
+
+#[test]
+fn removing_a_photo_deletes_only_a_photo_of_that_draft() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    new_located_draft(&mut shell, "d2");
+    shell.send(Event::RemovePhoto {
+        id: "d1".into(),
+        path: "d2.jpg".into(),
+    });
+    assert!(shell.deleted_files().is_empty());
+    shell.send(Event::RemovePhoto {
+        id: "d1".into(),
+        path: "d1.jpg".into(),
+    });
+    assert_eq!(shell.deleted_files(), vec!["d1.jpg"]);
+    assert!(shell.view().drafts[0].photos.is_empty());
+}
+
+#[test]
+fn photos_added_to_a_draft_that_cannot_take_them_are_deleted() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    assert!(shell.take_upload().is_some());
+    shell.send(Event::AddPhotos {
+        id: "d1".into(),
+        photos: vec![photo("late.jpg")],
+    });
+    shell.send(Event::AddPhotos {
+        id: "gone".into(),
+        photos: vec![photo("orphan.jpg")],
+    });
+    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert_eq!(shell.deleted_files(), vec!["late.jpg", "orphan.jpg"]);
+}

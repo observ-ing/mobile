@@ -332,6 +332,13 @@ impl Model {
         self.mine.clear();
     }
 
+    /// The draft with this id, unless it is mid-upload.
+    fn editable(&self, id: &str) -> Option<&Draft> {
+        self.drafts
+            .iter()
+            .find(|d| d.id == id && d.status != DraftStatus::Uploading)
+    }
+
     /// Change a draft that is not mid-upload, then save.
     fn edit(&mut self, id: &str, change: impl FnOnce(&mut Draft)) -> Command<Effect, Event> {
         let Some(draft) = self
@@ -557,13 +564,25 @@ impl App for Observing {
                 model.drafts.push(draft);
                 Command::all([model.persist_drafts(), render()])
             }
-            Event::AddPhotos { id, photos } => model.edit(&id, |draft| {
-                draft.photos.extend(photos.into_iter().map(|p| p.path));
-            }),
+            Event::AddPhotos { id, photos } => {
+                let paths: Vec<String> = photos.into_iter().map(|p| p.path).collect();
+                // The shell has already saved the files, so a draft that
+                // can't take them (gone, or mid-upload) must not leave them.
+                if model.editable(&id).is_none() {
+                    return Model::delete_photos(paths);
+                }
+                model.edit(&id, |draft| draft.photos.extend(paths))
+            }
             Event::RemovePhoto { id, path } => {
-                let removed = path.clone();
+                // Delete the file only once the draft has let go of it.
+                if !model
+                    .editable(&id)
+                    .is_some_and(|d| d.photos.contains(&path))
+                {
+                    return Command::done();
+                }
                 let edit = model.edit(&id, |draft| draft.photos.retain(|p| *p != path));
-                Command::all([edit, Model::delete_photos(vec![removed])])
+                Command::all([edit, Model::delete_photos(vec![path])])
             }
             Event::RemoveRetainedImage { id, cid } => model.edit(&id, |draft| {
                 draft.retained_images.retain(|i| i.cid != cid);
