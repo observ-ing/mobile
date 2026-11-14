@@ -831,3 +831,40 @@ fn photos_added_to_a_draft_that_cannot_take_them_are_deleted() {
     assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
     assert_eq!(shell.deleted_files(), vec!["late.jpg", "orphan.jpg"]);
 }
+
+#[test]
+fn a_finished_upload_reloads_the_users_occurrences() {
+    let mut shell = signed_in();
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://me/occ/1", "Quercus agrifolia", None)]}),
+    );
+    shell.send(Event::EditOccurrence {
+        id: "e1".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "moved".into(),
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://me/occ/1","cid":"c2"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+
+    let mut updated = occurrence("at://me/occ/1", "Quercus agrifolia", None);
+    updated["occurrenceRemarks"] = json!("moved");
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [updated]}),
+    );
+    let view = shell.view();
+    assert_eq!(view.mine[0].remarks.as_deref(), Some("moved"));
+    assert_eq!(view.explore[0].remarks.as_deref(), Some("moved"));
+}

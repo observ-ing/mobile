@@ -314,6 +314,17 @@ impl Model {
         self.get(format!("{}/oauth/me", self.base_url), Event::GotUser)
     }
 
+    /// Fetch the signed-in user's own occurrences, when online.
+    fn load_mine(&self) -> Command<Effect, Event> {
+        match &self.user {
+            Some(user) if self.online => self.get(
+                api::profile_feed_url(&self.base_url, &user.did),
+                Event::GotMine,
+            ),
+            _ => Command::done(),
+        }
+    }
+
     fn persist_drafts(&self) -> Command<Effect, Event> {
         let bytes = serde_json::to_vec(&self.drafts).unwrap_or_default();
         KeyValue::set(DRAFTS_KEY, bytes).then_send(|_| Event::Stored)
@@ -653,6 +664,9 @@ impl App for Observing {
                     FileResult::Response { status, .. } if (200..300).contains(&status) => {
                         let draft = model.drafts.remove(index);
                         commands.push(Model::delete_photos(draft.photos));
+                        // The local copies predate the upload, and editing
+                        // one again would send its old fields back.
+                        commands.push(model.load_mine());
                     }
                     FileResult::Response { status: 401, .. } => {
                         model.drafts[index].status = DraftStatus::Queued;
@@ -791,20 +805,15 @@ impl App for Observing {
                 model.explore_from_cache = true;
                 render()
             }
-            Event::LoadMine => {
-                let Some(user) = &model.user else {
-                    return Command::done();
-                };
-                if !model.online {
-                    return Command::done();
-                }
-                model.get(
-                    api::profile_feed_url(&model.base_url, &user.did),
-                    Event::GotMine,
-                )
-            }
+            Event::LoadMine => model.load_mine(),
             Event::GotMine(result) => {
                 if let Ok(list) = result {
+                    // Explore can hold older copies of the same occurrences.
+                    for shown in &mut model.explore {
+                        if let Some(fresh) = list.occurrences.iter().find(|o| o.uri == shown.uri) {
+                            shown.clone_from(fresh);
+                        }
+                    }
                     model.mine = list.occurrences;
                 }
                 render()
