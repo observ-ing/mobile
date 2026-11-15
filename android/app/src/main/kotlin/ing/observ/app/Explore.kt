@@ -110,6 +110,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
@@ -145,6 +146,9 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     val sources = rememberPhotoSources(core) { photos, fromCamera ->
         navigation.openDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
     }
+    // The user's own occurrences, which editing starts from and which
+    // refresh older copies in explore.
+    LaunchedEffect(view.user?.did) { core.update(Event.LoadMine) }
     // Room for the floating buttons, so content can scroll clear of them.
     val bars = WindowInsets.systemBars.asPaddingValues()
     val contentPadding = PaddingValues(
@@ -172,22 +176,8 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
         // so the circle fills all 48 dp. The queue button matches the height.
         val topHeight = 48.dp
         val floatingCircle = Modifier.size(topHeight).shadow(floating, CircleShape)
-        // The mark in place of a title, as the design system asks for app
-        // bars, centered on the screen rather than between the buttons. It
-        // sits on a solid circle, so the list doesn't show through the
-        // magnifier's ring, with the design system's clear space of half the
-        // mark's width around it. No shadow: it's a label, not a button.
-        Surface(
-            Modifier.align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(vertical = 8.dp)
-                .size(topHeight),
-            shape = CircleShape,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Image(painterResource(R.drawable.mark), "Observ.ing", Modifier.size(24.dp))
-            }
-        }
+        // Equal-weight sides keep the mark centered on the screen, and keep
+        // a wide queue button from running under it.
         Row(
             Modifier.align(Alignment.TopStart).fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
@@ -195,34 +185,51 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (view.drafts.isNotEmpty()) {
-                FilledTonalButton(
-                    onClick = { showQueue = true },
-                    modifier = Modifier.height(topHeight),
-                    elevation = ButtonDefaults.filledTonalButtonElevation(
-                        defaultElevation = floating,
-                        focusedElevation = floating,
-                        hoveredElevation = floating,
-                    ),
-                ) {
-                    Icon(Icons.Filled.Upload, null)
-                    Text("${view.drafts.size} to upload", Modifier.padding(start = 8.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (view.drafts.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = { showQueue = true },
+                        modifier = Modifier.height(topHeight),
+                        elevation = ButtonDefaults.filledTonalButtonElevation(
+                            defaultElevation = floating,
+                            focusedElevation = floating,
+                            hoveredElevation = floating,
+                        ),
+                    ) {
+                        Icon(Icons.Filled.Upload, null)
+                        Text(
+                            "${view.drafts.size} to upload",
+                            Modifier.padding(start = 8.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            FilledTonalIconButton(onClick = { showFilters = true }, modifier = floatingCircle) {
-                BadgedBox(badge = { if (filtered) Badge() }) {
-                    Icon(Icons.Filled.FilterList, "Filters")
+            // The mark in place of a title, as the design system asks for app
+            // bars. It sits on a solid circle, so the list doesn't show
+            // through the magnifier's ring, with the design system's clear
+            // space of half the mark's width around it. No shadow: it's a
+            // label, not a button.
+            Surface(Modifier.size(topHeight), shape = CircleShape) {
+                Box(contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.drawable.mark), "Observ.ing", Modifier.size(24.dp))
                 }
             }
-            FilledTonalIconButton(onClick = { showAccount = true }, modifier = floatingCircle) {
-                Icon(Icons.Filled.AccountCircle, "Account")
+            Row(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                FilledTonalIconButton(onClick = { showFilters = true }, modifier = floatingCircle) {
+                    BadgedBox(badge = { if (filtered) Badge() }) {
+                        Icon(Icons.Filled.FilterList, "Filters")
+                    }
+                }
+                FilledTonalIconButton(onClick = { showAccount = true }, modifier = floatingCircle) {
+                    Icon(Icons.Filled.AccountCircle, "Account")
+                }
             }
         }
-        // The toolbar and the add button sit at opposite corners rather than
-        // in the toolbar's own FAB slot, which centers them as a pair.
-        val bottomCorners = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 16.dp).padding(bottom = 16.dp)
         // One height for the bottom row, so the row's centers line up: the FAB's and the
         // Medium toggle's 56 dp, below the toolbar's 64 dp default.
         val barHeight = 56.dp
@@ -236,9 +243,14 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
             checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         )
         // "Yours" floats beside the view switch rather than inside it, since
-        // it filters what's shown instead of choosing how to show it.
+        // it filters what's shown instead of choosing how to show it. The add
+        // button sits at the far end of the same row, rather than in the
+        // toolbar's own FAB slot, which centers them as a pair; sharing the
+        // row keeps a wide "Yours" from running under it.
         Row(
-            Modifier.align(Alignment.BottomStart).then(bottomCorners),
+            Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -285,44 +297,45 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                     icon = if (mine) ({ Icon(Icons.Filled.Check, null) }) else null,
                 ) { Text("Yours") }
             }
-        }
-        Box(Modifier.align(Alignment.BottomEnd).then(bottomCorners)) {
-            // A plain FAB: the toolbar's own FAB variant expects the toolbar's
-            // FAB slot to size it, and fills the screen without one.
-            FloatingActionButton(
-                onClick = { showAddMenu = true },
-                modifier = Modifier.size(barHeight),
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = floating),
-            ) {
-                Icon(Icons.Filled.Add, "Add observation")
-            }
-            DropdownMenu(showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                DropdownMenuItem(
-                    text = { Text("Take photo") },
-                    leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
-                    onClick = {
-                        showAddMenu = false
-                        sources.takePhoto()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Choose photos") },
-                    leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
-                    onClick = {
-                        showAddMenu = false
-                        sources.choosePhotos()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("No photo") },
-                    leadingIcon = { Icon(Icons.Filled.Edit, null) },
-                    onClick = {
-                        showAddMenu = false
-                        navigation.openDraft(
-                            core.newDraft(emptyList(), useDeviceLocation = true),
-                        )
-                    },
-                )
+            Spacer(Modifier.weight(1f))
+            Box {
+                // A plain FAB: the toolbar's own FAB variant expects the
+                // toolbar's FAB slot to size it, and fills the screen without one.
+                FloatingActionButton(
+                    onClick = { showAddMenu = true },
+                    modifier = Modifier.size(barHeight),
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = floating),
+                ) {
+                    Icon(Icons.Filled.Add, "Add observation")
+                }
+                DropdownMenu(showAddMenu, onDismissRequest = { showAddMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Take photo") },
+                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                        onClick = {
+                            showAddMenu = false
+                            sources.takePhoto()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Choose photos") },
+                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                        onClick = {
+                            showAddMenu = false
+                            sources.choosePhotos()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("No photo") },
+                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                        onClick = {
+                            showAddMenu = false
+                            navigation.openDraft(
+                                core.newDraft(emptyList(), useDeviceLocation = true),
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -347,19 +360,21 @@ private fun ViewToggle(
     colors: IconToggleButtonColors,
 ) {
     val context = LocalContext.current
-    val animate = remember {
-        Settings.Global.getFloat(
-            context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
-        ) != 0f
-    }
     val scale = remember { Animatable(1f) }
     var showFilled by remember { mutableStateOf(selected) }
     LaunchedEffect(selected) {
+        // Read each time, so turning animations off takes effect at once.
+        val animate = Settings.Global.getFloat(
+            context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        ) != 0f
         if (selected && !showFilled && animate) {
             scale.animateTo(1.2f, tween(90))
             showFilled = true
             scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
         } else {
+            // A selection change cancels a bounce in progress, wherever its
+            // scale had got to.
+            scale.snapTo(1f)
             showFilled = selected
         }
     }

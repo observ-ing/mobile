@@ -743,6 +743,71 @@ fn yours_keeps_only_the_signed_in_users_occurrences_in_a_map_area() {
 }
 
 #[test]
+fn yours_turned_on_before_the_user_loads_applies_once_they_do() {
+    let mut shell = started(Some("tok"), true);
+    shell.answer_storage();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    shell.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:me", "handle": "me.test"}}),
+    );
+    assert!(
+        shell
+            .http_urls()
+            .iter()
+            .any(|u| u.contains("/api/feeds/explore") && u.contains("observer=did%3Aplc%3Ame")),
+        "{:?}",
+        shell.http_urls()
+    );
+}
+
+#[test]
+fn an_upload_refreshes_explore_while_showing_yours() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": []}));
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://x","cid":"c"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    assert!(
+        shell
+            .http_urls()
+            .iter()
+            .any(|u| u.contains("/api/feeds/explore") && u.contains("observer=")),
+        "{:?}",
+        shell.http_urls()
+    );
+}
+
+#[test]
+fn results_limited_to_yours_are_not_saved_as_the_explore_cache() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None)]}),
+    );
+    let writes = shell.answer_storage();
+    assert!(writes.iter().all(|(key, _)| key != EXPLORE_CACHE_KEY));
+}
+
+#[test]
 fn signing_out_turns_off_yours_and_reloads_explore() {
     let mut shell = signed_in();
     shell.send(Event::SetFilters(Filters {

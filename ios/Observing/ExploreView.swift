@@ -27,6 +27,8 @@ struct ExploreView: View {
     @State private var showPicker = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var newDraft: DraftRoute?
+    /// A draft made from a camera photo, opened once the camera has closed.
+    @State private var captured: String?
     @State private var visibleArea: Bbox?
     @State private var selected: OccurrenceView?
 
@@ -63,10 +65,17 @@ struct ExploreView: View {
             .sheet(isPresented: $showQueue) { QueueView() }
             .sheet(isPresented: $showAccount) { AccountView() }
             .sheet(item: $newDraft) { DraftSheet(id: $0.id) }
-            .fullScreenCover(isPresented: $showCamera) {
+            .fullScreenCover(isPresented: $showCamera, onDismiss: {
+                // The editor's sheet can't present while the camera's cover
+                // is still up, so it opens here instead.
+                if let id = captured {
+                    captured = nil
+                    open(id)
+                }
+            }) {
                 CameraPicker { data in
                     guard let photo = core.photos.save(data) else { return }
-                    open(core.newDraft(photos: [photo], useDeviceLocation: true))
+                    captured = core.newDraft(photos: [photo], useDeviceLocation: true)
                 }
                 .ignoresSafeArea()
             }
@@ -87,6 +96,9 @@ struct ExploreView: View {
             .navigationDestination(for: OccurrenceView.self) { OccurrenceDetail(occurrence: $0) }
             .navigationDestination(item: $selected) { OccurrenceDetail(occurrence: $0) }
             .navigationDestination(for: DraftRoute.self) { DraftEditor(id: $0.id) }
+            // The user's own occurrences, which editing starts from and
+            // which refresh older copies in explore.
+            .task(id: core.view.user?.did) { core.update(.loadMine) }
         }
     }
 

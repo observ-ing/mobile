@@ -715,6 +715,11 @@ impl App for Observing {
                         // The local copies predate the upload, and editing
                         // one again would send its old fields back.
                         commands.push(model.load_mine());
+                        // "Yours" is where the user's own observations are
+                        // listed, so show the new one there.
+                        if model.observer().is_some() {
+                            commands.push(model.reload_explore());
+                        }
                     }
                     FileResult::Response { status: 401, .. } => {
                         model.drafts[index].status = DraftStatus::Queued;
@@ -762,7 +767,14 @@ impl App for Observing {
 
             Event::GotUser(Ok(MeResponse { user: Some(user) })) => {
                 model.user = Some(user);
-                Command::all([model.sync(), render()])
+                // "Yours" turned on before the user was known couldn't limit
+                // explore to them yet.
+                let reload = if model.filters.mine {
+                    model.reload_explore()
+                } else {
+                    Command::done()
+                };
+                Command::all([model.sync(), reload, render()])
             }
             Event::GotUser(Ok(MeResponse { user: None }) | Err(ApiError::Unauthorized)) => {
                 Command::all([model.sign_out(), render()])
@@ -832,6 +844,12 @@ impl App for Observing {
                 }
                 model.explore_loaded = true;
                 model.explore_from_cache = false;
+                // Filters aren't saved, so results limited to one user would
+                // come back offline as everyone's, possibly under another
+                // account.
+                if model.observer().is_some() {
+                    return render();
+                }
                 let saved = OccurrenceList {
                     occurrences: model
                         .explore
