@@ -9,11 +9,13 @@ struct ExploreView: View {
     private enum Mode: String, CaseIterable {
         case list = "List"
         case map = "Map"
+        case grid = "Grid"
 
         var systemImage: String {
             switch self {
             case .list: "list.bullet"
             case .map: "map"
+            case .grid: "square.grid.2x2"
             }
         }
     }
@@ -55,6 +57,7 @@ struct ExploreView: View {
                 switch mode {
                 case .list: list
                 case .map: map
+                case .grid: grid
                 }
             }
             .softScrollEdges()
@@ -221,15 +224,41 @@ struct ExploreView: View {
         }
     }
 
+    /// Offline or error status, and the way back from a map area search.
+    @ViewBuilder private var notices: some View {
+        status
+        if core.view.area != nil {
+            Button("Showing a map area. Show everywhere") {
+                core.update(.searchArea(nil))
+            }
+            .font(.footnote)
+        }
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        if core.view.explore.isEmpty {
+            if core.view.exploreLoading {
+                ProgressView()
+            } else {
+                ContentUnavailableView(
+                    "No Occurrences",
+                    systemImage: "leaf",
+                    description: Text(hasFilters || core.view.area != nil
+                        ? "Nothing matches these filters."
+                        : "Pull to refresh when you're online.")
+                )
+            }
+        }
+    }
+
+    private var grid: some View {
+        ExploreGrid { notices }
+            .overlay { emptyState }
+    }
+
     private var list: some View {
         List {
-            status
-            if core.view.area != nil {
-                Button("Showing a map area. Show everywhere") {
-                    core.update(.searchArea(nil))
-                }
-                .font(.footnote)
-            }
+            notices
             ForEach(core.view.explore, id: \.uri) { occurrence in
                 NavigationLink(value: occurrence) {
                     OccurrenceRow(occurrence: occurrence)
@@ -246,21 +275,7 @@ struct ExploreView: View {
         }
         .listStyle(.plain)
         .refreshable { core.update(.refreshExplore) }
-        .overlay {
-            if core.view.explore.isEmpty {
-                if core.view.exploreLoading {
-                    ProgressView()
-                } else {
-                    ContentUnavailableView(
-                        "No Occurrences",
-                        systemImage: "leaf",
-                        description: Text(hasFilters || core.view.area != nil
-                            ? "Nothing matches these filters."
-                            : "Pull to refresh when you're online.")
-                    )
-                }
-            }
-        }
+        .overlay { emptyState }
     }
 
     /// The map runs under both toolbars, like the list does; the search

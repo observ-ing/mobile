@@ -288,4 +288,16 @@ enum Dates {
         let hasTime = string.count > 10
         return date.formatted(date: .abbreviated, time: hasTime ? .shortened : .omitted)
     }
+
+    /// A short date for grid cards: month and day, with the time when there
+    /// is one, this year ("Nov 12, 10:14 AM"); month, day and year, without
+    /// the time, for other years ("Sep 14, 2025").
+    static func short(_ string: String?) -> String? {
+        guard let string, let date = parse(string) else { return nil }
+        let monthDay = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        if !Calendar.current.isDate(date, equalTo: .now, toGranularity: .year) {
+            return date.formatted(monthDay.year())
+        }
+        return date.formatted(string.count > 10 ? monthDay.hour().minute() : monthDay)
+    }
 }

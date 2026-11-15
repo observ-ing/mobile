@@ -27,7 +27,7 @@ The tab bar goes away. Explore is the only root screen. Everything else is reach
 
 | Position | Item | Notes |
 | --- | --- | --- |
-| Leading | List / Map switch | A third option, Grid, is planned but out of scope here. |
+| Leading | List / Map / Grid switch | Grid size is chosen by pinching the grid or in Account. |
 | Leading | All / Yours | Signed in only. Same setting as the Filters sheet's Observer option. |
 | Trailing | "+" | Opens the existing Add menu: take photo, choose photos, no photo. |
 
@@ -40,7 +40,7 @@ rows.
 
 - Top row: toolbar items in `.topBarLeading` (queue) and `.topBarTrailing` (Filters, avatar).
   Use the system's glass and scroll edge effect; don't add custom backgrounds.
-- Bottom row: `.bottomBar` toolbar items in three groups: the segmented `Picker` for List/Map
+- Bottom row: `.bottomBar` toolbar items in three groups: the segmented `Picker` for List/Map/Grid
   (icons only), a pop-up `Menu` naming whose observations are shown ("All" or "Yours", with an
   inline `Picker` that checks the current one), and "+" on the trailing side. The menu's label
   turns the accent color while "Yours" is chosen; a button-style `Toggle` had no selected
@@ -49,18 +49,18 @@ rows.
 - Queue, Account and Filters are `.sheet`s with their own `NavigationStack`.
 
 The HIG asks for at most about three groups per toolbar and for text-labeled items (like
-"Yours") to stay separate from symbol items. The bottom row is at that limit; adding Grid
-should be a third segment in the existing `Picker`, not a fourth group.
+"Yours") to stay separate from symbol items. The bottom row is at that limit, so Grid is a third segment in the existing `Picker`, not a
+fourth group.
 
 ### Android (Compose, Material 3)
 
-- Bottom: a floating toolbar holding List and Map as icon toggle buttons, an elevated button
+- Bottom: a floating toolbar holding List, Map and Grid as icon toggle buttons, an elevated button
   beside it naming whose observations are shown ("All" or "Yours", with a drop-down arrow), and
   a `FloatingActionButton` for "+" at the trailing end. The All / Yours button opens a grouped
   menu (`DropdownMenuPopup`, `SelectableDropdownMenuItem`) that marks the current choice, as on
   iOS; it fills with the primary color while "Yours" is chosen. A toggle named only "Yours"
   left the other state implied, and a connected button group showing both choices won't fit a
-  360dp-wide phone once Grid joins List and Map.
+  360dp-wide phone beside List, Map and Grid.
   No square buttons inside the floating toolbar.
 - Top: the queue as a tonal button, Filters as an icon button, the avatar. Material 3 places
   floating toolbars at the bottom, so these float as separate buttons.
@@ -94,7 +94,6 @@ should be a third segment in the existing `Picker`, not a fourth group.
 
 ## Out of scope
 
-- The Grid view.
 - An Android "Yours on" screen and an Android Filters sheet (they follow the iOS ones).
 - Large text sizes: the bottom row has room at default sizes on a 390-point-wide phone, but
   needs a check at the largest Dynamic Type and font scale settings.

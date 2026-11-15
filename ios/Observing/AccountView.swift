@@ -11,6 +11,14 @@ struct AccountView: View {
     @State private var error: String?
     @State private var starting = false
 
+    /// Explore's grid size. Pinching the grid changes the same setting.
+    private var gridSize: Binding<GridSize> {
+        Binding(
+            get: { core.view.gridSize },
+            set: { core.update(.setGridSize($0)) }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -49,6 +57,17 @@ struct AccountView: View {
                             : "Signing in needs a connection. You can still record observations."))
                             .foregroundStyle(error == nil ? Color.secondary : Color.red)
                     }
+                }
+                Section {
+                    Picker("Grid Size", selection: gridSize) {
+                        ForEach(GridSize.choices, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                } header: {
+                    Text("Display")
+                } footer: {
+                    Text("Automatic picks Medium on iPhone and Large on wider screens. "
+                        + "You can also pinch the grid.")
                 }
                 Section {
                     LabeledContent("Connection", value: core.view.online ? "Online" : "Offline")
