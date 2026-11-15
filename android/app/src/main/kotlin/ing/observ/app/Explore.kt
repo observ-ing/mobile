@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
@@ -86,9 +87,12 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ElevatedToggleButton
-import androidx.compose.material3.ElevatedToggleButtonDefaults
-import androidx.compose.material3.ToggleButtonSize
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.ElevatedButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -108,9 +112,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
@@ -141,7 +151,7 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     var showAccount by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
     val view = core.view
-    // "Yours" has its own toggle, so it doesn't count here.
+    // "Yours" has its own menu, so it doesn't count here.
     val filtered = view.filters.run { taxon != null || startDate != null || endDate != null }
     val sources = rememberPhotoSources(core) { photos, fromCamera ->
         navigation.openDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
@@ -164,7 +174,7 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
             ExploreList(core, navigation, contentPadding)
         }
         // One shadow for everything floating over the content. Their defaults
-        // differ (tonal buttons and toolbar 0 dp, raised toggle 1 dp, FAB
+        // differ (tonal buttons and toolbar 0 dp, elevated button 1 dp, FAB
         // 6 dp); the FAB's is the one meant for floating over scrolling content.
         // Android lights shadows from above the top of the screen, so the top
         // row's shadows look fainter than the bottom row's at the same
@@ -231,7 +241,7 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
             }
         }
         // One height for the bottom row, so the row's centers line up: the FAB's and the
-        // Medium toggle's 56 dp, below the toolbar's 64 dp default.
+        // menu button's 56 dp, below the toolbar's 64 dp default.
         val barHeight = 56.dp
         // The active view gets a filled background, not just a tinted icon.
         // The toolbar's own content color for the unselected view: these
@@ -279,23 +289,12 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                 )
             }
             if (view.signedIn) {
-                val mine = view.filters.mine
-                ElevatedToggleButton(
-                    checked = mine,
-                    onCheckedChange = {
-                        core.update(Event.SetFilters(view.filters.copy(mine = it)))
-                    },
-                    modifier = Modifier.height(barHeight),
-                    buttonSize = ToggleButtonSize.Medium,
-                    elevation = ElevatedToggleButtonDefaults.elevation(
-                        defaultElevation = floating,
-                        focusedElevation = floating,
-                        hoveredElevation = floating,
-                    ),
-                    // A check as well as the color change, so "on" doesn't
-                    // rely on color alone.
-                    icon = if (mine) ({ Icon(Icons.Filled.Check, null) }) else null,
-                ) { Text("Yours") }
+                ObserverMenu(
+                    mine = view.filters.mine,
+                    onSelect = { core.update(Event.SetFilters(view.filters.copy(mine = it))) },
+                    height = barHeight,
+                    elevation = floating,
+                )
             }
             Spacer(Modifier.weight(1f))
             Box {
@@ -387,6 +386,61 @@ private fun ViewToggle(
                 scaleY = scale.value
             },
         )
+    }
+}
+
+/**
+ * Whose observations Explore shows, as a button naming the current choice
+ * that opens a menu of both, like iOS's pop-up menu. A toggle only said
+ * "Yours" and left "off" to be inferred. Filled with the primary color while
+ * "Yours" is chosen, so a filtered Explore stands out at a glance.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ObserverMenu(
+    mine: Boolean,
+    onSelect: (Boolean) -> Unit,
+    height: Dp,
+    elevation: Dp,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val choices = listOf(false to "All observations", true to "Yours")
+    Box {
+        ElevatedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.height(height).semantics {
+                role = Role.DropdownList
+                contentDescription = "Show"
+                stateDescription = if (mine) "Yours" else "All observations"
+            },
+            colors = if (mine) ButtonDefaults.buttonColors() else ButtonDefaults.elevatedButtonColors(),
+            elevation = ButtonDefaults.elevatedButtonElevation(
+                defaultElevation = elevation,
+                pressedElevation = elevation,
+                focusedElevation = elevation,
+                hoveredElevation = elevation,
+            ),
+            contentPadding = PaddingValues(start = 24.dp, end = 16.dp),
+        ) {
+            Text(if (mine) "Yours" else "All")
+            Icon(Icons.Filled.ArrowDropDown, null)
+        }
+        DropdownMenuPopup(expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
+                choices.forEachIndexed { index, (value, label) ->
+                    SelectableDropdownMenuItem(
+                        selected = mine == value,
+                        onClick = {
+                            expanded = false
+                            onSelect(value)
+                        },
+                        text = { Text(label) },
+                        shapes = MenuDefaults.itemShape(index, choices.size),
+                        selectedLeadingIcon = { Icon(Icons.Filled.Check, null) },
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -54,9 +54,14 @@ should be a third segment in the existing `Picker`, not a fourth group.
 
 ### Android (Compose, Material 3)
 
-- Bottom: a floating toolbar holding List and Map as icon toggle buttons, a separate elevated
-  "Yours" toggle button beside it, and a `FloatingActionButton` for "+" at the trailing end.
-  Only the FAB is emphasized. No square buttons inside the floating toolbar.
+- Bottom: a floating toolbar holding List and Map as icon toggle buttons, an elevated button
+  beside it naming whose observations are shown ("All" or "Yours", with a drop-down arrow), and
+  a `FloatingActionButton` for "+" at the trailing end. The All / Yours button opens a grouped
+  menu (`DropdownMenuPopup`, `SelectableDropdownMenuItem`) that marks the current choice, as on
+  iOS; it fills with the primary color while "Yours" is chosen. A toggle named only "Yours"
+  left the other state implied, and a connected button group showing both choices won't fit a
+  360dp-wide phone once Grid joins List and Map.
+  No square buttons inside the floating toolbar.
 - Top: the queue as a tonal button, Filters as an icon button, the avatar. Material 3 places
   floating toolbars at the bottom, so these float as separate buttons.
 - Queue, Account and Filters are `ModalBottomSheet`s.
