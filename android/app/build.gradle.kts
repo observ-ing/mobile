@@ -22,6 +22,13 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
+        // The observ.ing server to talk to. Build against another one, such
+        // as a local appview, with -PobservingUrl=http://127.0.0.1:3000 (or
+        // OBSERVING_URL with make).
+        val observingUrl = (findProperty("observingUrl") as String?)
+            ?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+            ?: "https://observ.ing"
+        buildConfigField("String", "OBSERVING_URL", "\"$observingUrl\"")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -29,6 +36,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

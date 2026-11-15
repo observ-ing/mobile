@@ -25,6 +25,11 @@ targets:
       SWIFT_VERSION: "5.0"
       TARGETED_DEVICE_FAMILY: "1,2"
       GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_FILE: Info.plist
+      # The observ.ing server to talk to, from OBSERVING_URL in the
+      # environment when the project is generated (OBSERVING_URL=... make ios).
+      # Empty means https://observ.ing; see Core.baseURL.
+      OBSERVING_URL: ${OBSERVING_URL}
       MARKETING_VERSION: "0.1.0"
       CURRENT_PROJECT_VERSION: "1"
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

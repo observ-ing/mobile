@@ -35,7 +35,10 @@ final class Core {
                     self.update(.connectivityChanged(online: online))
                 } else {
                     self.started = true
-                    self.update(.started(token: Keychain.token, online: online, baseUrl: nil))
+                    self.update(.started(
+                        token: Keychain.token, online: online,
+                        baseUrl: self.baseURL.absoluteString
+                    ))
                 }
             }
         }
@@ -95,7 +98,13 @@ final class Core {
 
     // MARK: - Conveniences for views
 
-    var baseURL: URL { URL(string: "https://observ.ing")! }
+    /// The observ.ing server, from the `OBSERVING_URL` build setting.
+    let baseURL: URL = {
+        let configured = (Bundle.main.object(forInfoDictionaryKey: "ObservingURL") as? String)?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        return configured.flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            ?? URL(string: "https://observ.ing")!
+    }()
 
     func signedIn(token: String) {
         Keychain.token = token

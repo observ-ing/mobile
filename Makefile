@@ -6,6 +6,16 @@ ANDROID_NDK_HOME ?= $(lastword $(sort $(wildcard $(ANDROID_HOME)/ndk/*)))
 export ANDROID_NDK_HOME
 
 ADB = $(ANDROID_HOME)/platform-tools/adb
+
+# The observ.ing server the apps talk to; https://observ.ing when unset. For a
+# local appview, use http://127.0.0.1:3000 (not localhost: sign-in returns to
+# 127.0.0.1), and for Android first run `adb reverse tcp:3000 tcp:3000`.
+OBSERVING_URL ?=
+# Exported so `make ios OBSERVING_URL=...` reaches xcodegen, which reads it
+# from the environment into the generated project.
+export OBSERVING_URL
+GRADLE_URL = $(if $(OBSERVING_URL),-PobservingUrl=$(OBSERVING_URL))
+XCODE_URL = $(if $(OBSERVING_URL),OBSERVING_URL=$(OBSERVING_URL))
 CODEGEN = cargo run --quiet --package shared --bin codegen --features codegen --
 
 # The team used to sign a device build, taken from the Apple Development
@@ -41,7 +51,7 @@ ios-install: ios-device ios
 	xcodebuild -project ios/Observing.xcodeproj -scheme Observing -configuration Debug \
 		-destination 'generic/platform=iOS' -derivedDataPath ios/build \
 		-allowProvisioningUpdates CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=$(IOS_TEAM) \
-		build
+		$(XCODE_URL) build
 	@set -e; \
 	app=ios/build/Build/Products/Debug-iphoneos/Observing.app; \
 	if [ -n "$(IOS_DEVICE)" ]; then devices="$(IOS_DEVICE)"; \
@@ -68,13 +78,13 @@ ios-device:
 android:
 	$(CODEGEN) --language kotlin --output-dir android/generated
 	cd shared && boltffi pack android --release
-	cd android && ./gradlew :app:assembleDebug
+	cd android && ./gradlew $(GRADLE_URL) :app:assembleDebug
 
 # Install the debug app on every connected device or running emulator, or only
 # on the one named by ANDROID_SERIAL. Check for a device first so a missing one
 # fails before the slow build.
 android-install: android-device android
-	cd android && ./gradlew :app:installDebug
+	cd android && ./gradlew $(GRADLE_URL) :app:installDebug
 
 android-device:
 	@$(ADB) devices | awk -v serial="$$ANDROID_SERIAL" \

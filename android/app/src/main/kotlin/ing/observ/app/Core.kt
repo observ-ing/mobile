@@ -65,7 +65,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
 
-const val BASE_URL = "https://observ.ing"
+/** The observ.ing server, from the `observingUrl` Gradle property. */
+const val BASE_URL = BuildConfig.OBSERVING_URL
 
 /**
  * The response body, empty if there is none. For an error status with no
@@ -104,7 +105,11 @@ class Core(application: Application) {
 
     init {
         val connectivity = application.getSystemService(ConnectivityManager::class.java)
-        update(Event.Started(preferences.getString(TOKEN, null), connectivity.activeNetwork != null, null))
+        update(
+            Event.Started(
+                preferences.getString(TOKEN, null), connectivity.activeNetwork != null, BASE_URL,
+            ),
+        )
         // Registered for as long as the process lives, like the core itself.
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = connectivityChanged(true)
