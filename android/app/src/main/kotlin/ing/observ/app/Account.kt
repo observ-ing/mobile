@@ -5,6 +5,8 @@ import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,17 +14,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -31,7 +40,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import ing.observ.app.types.Event
+import ing.observ.app.types.GridSize
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -136,6 +153,13 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 16.dp),
                 ) { Text("Sign in") }
             }
+            Text(
+                "Display",
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            GridSizeSetting(view.gridSize) { core.update(Event.SetGridSize(it)) }
             ListItem(
                 overlineContent = { Text("Connection") },
                 headlineContent = { Text(if (view.online) "Online" else "Offline") },
@@ -155,6 +179,59 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
             },
             onCancel = { authorizeUrl = null },
         )
+    }
+}
+
+/**
+ * Explore's grid size, as a list item that opens a menu of the sizes, the
+ * same kind of menu as Explore's All / Yours button. Pinching the grid
+ * changes the same setting.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GridSizeSetting(size: GridSize, onSelect: (GridSize) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val choices = listOf(
+        GridSize.AUTOMATIC,
+        GridSize.SMALL,
+        GridSize.MEDIUM,
+        GridSize.LARGE,
+        GridSize.EXTRALARGE,
+    )
+    val current = if (size == GridSize.AUTOMATIC) {
+        val width = LocalConfiguration.current.screenWidthDp.dp
+        "Automatic (${size.resolved(width).label} on this screen)"
+    } else {
+        size.label
+    }
+    Box(Modifier.fillMaxWidth()) {
+        ListItem(
+            modifier = Modifier.clickable { expanded = true }.semantics {
+                role = Role.DropdownList
+                stateDescription = current
+            },
+            leadingContent = { Icon(Icons.Outlined.GridView, null) },
+            headlineContent = { Text("Grid size") },
+            supportingContent = { Text("$current. You can also pinch the grid.") },
+        )
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
+            DropdownMenuPopup(expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
+                    choices.forEachIndexed { index, choice ->
+                        SelectableDropdownMenuItem(
+                            selected = size == choice,
+                            onClick = {
+                                expanded = false
+                                onSelect(choice)
+                            },
+                            text = { Text(choice.label) },
+                            shapes = MenuDefaults.itemShape(index, choices.size),
+                            selectedLeadingIcon = { Icon(Icons.Filled.Check, null) },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

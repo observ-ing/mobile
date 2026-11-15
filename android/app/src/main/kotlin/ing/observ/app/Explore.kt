@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -76,6 +78,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.IconToggleButtonColors
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -108,6 +111,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -137,6 +141,8 @@ import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 
+private enum class ExploreMode { LIST, MAP, GRID }
+
 /**
  * The app's root screen. Buttons float over the list or map: the upload
  * queue, filters and account along the top, and a floating toolbar with the
@@ -145,7 +151,7 @@ import org.maplibre.android.geometry.LatLngBounds
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(core: Core, navigation: NavHostController) {
-    var showMap by rememberSaveable { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf(ExploreMode.LIST) }
     var showFilters by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
@@ -168,10 +174,10 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     // No Scaffold here, so the theme's background is set directly; without
     // it the window's default white shows wherever the list doesn't draw.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (showMap) {
-            ExploreMap(core, navigation, contentPadding)
-        } else {
-            ExploreList(core, navigation, contentPadding)
+        when (mode) {
+            ExploreMode.LIST -> ExploreList(core, navigation, contentPadding)
+            ExploreMode.MAP -> ExploreMap(core, navigation, contentPadding)
+            ExploreMode.GRID -> ExploreGrid(core, navigation, contentPadding)
         }
         // One shadow for everything floating over the content. Their defaults
         // differ (tonal buttons and toolbar 0 dp, elevated button 1 dp, FAB
@@ -272,19 +278,27 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                 expandedShadowElevation = floating,
             ) {
                 ViewToggle(
-                    selected = !showMap,
-                    onSelect = { showMap = false },
+                    selected = mode == ExploreMode.LIST,
+                    onSelect = { mode = ExploreMode.LIST },
                     filled = Icons.AutoMirrored.Filled.ViewList,
                     outlined = Icons.AutoMirrored.Outlined.ViewList,
                     label = "List",
                     colors = viewColors,
                 )
                 ViewToggle(
-                    selected = showMap,
-                    onSelect = { showMap = true },
+                    selected = mode == ExploreMode.MAP,
+                    onSelect = { mode = ExploreMode.MAP },
                     filled = Icons.Filled.Map,
                     outlined = Icons.Outlined.Map,
                     label = "Map",
+                    colors = viewColors,
+                )
+                ViewToggle(
+                    selected = mode == ExploreMode.GRID,
+                    onSelect = { mode = ExploreMode.GRID },
+                    filled = Icons.Filled.GridView,
+                    outlined = Icons.Outlined.GridView,
+                    label = "Grid",
                     colors = viewColors,
                 )
             }
@@ -444,18 +458,26 @@ private fun ObserverMenu(
     }
 }
 
+/**
+ * Pull to refresh and the empty state around Explore's list or grid. The
+ * refresh indicator sits below the floating buttons rather than among them.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExploreList(core: Core, navigation: NavHostController, contentPadding: PaddingValues) {
+fun ExploreFeed(
+    core: Core,
+    contentPadding: PaddingValues,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     val view = core.view
     val refreshing = view.exploreLoading && view.explore.isNotEmpty()
     val refresh = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = { core.update(Event.RefreshExplore) },
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         state = refresh,
-        // Below the floating buttons rather than among them.
         indicator = {
             PullToRefreshDefaults.Indicator(
                 state = refresh,
@@ -465,31 +487,53 @@ private fun ExploreList(core: Core, navigation: NavHostController, contentPaddin
             )
         },
     ) {
+        content()
+        if (view.explore.isEmpty()) {
+            Box(Modifier.fillMaxSize(), Alignment.Center) {
+                if (view.exploreLoading) {
+                    CircularProgressIndicator()
+                } else {
+                    Text("No occurrences", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/** Offline or error status, and the chip that clears a map area search. */
+@Composable
+fun ExploreNotices(core: Core) {
+    val view = core.view
+    val status = when {
+        !view.online && view.exploreFromCache -> "Offline. Showing occurrences saved earlier."
+        !view.online -> "Offline."
+        else -> view.exploreError
+    }
+    Column {
+        if (status != null) {
+            ListItem(
+                leadingContent = { Icon(Icons.Outlined.CloudOff, null) },
+                headlineContent = { Text(status, style = MaterialTheme.typography.bodyMedium) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        }
+        if (view.area != null) {
+            AssistChip(
+                onClick = { core.update(Event.SearchArea(null)) },
+                label = { Text("Map area") },
+                trailingIcon = { Icon(Icons.Filled.Close, "Clear map area") },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExploreList(core: Core, navigation: NavHostController, contentPadding: PaddingValues) {
+    val view = core.view
+    ExploreFeed(core, contentPadding) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
-            val status = when {
-                !view.online && view.exploreFromCache ->
-                    "Offline. Showing occurrences saved earlier."
-                !view.online -> "Offline."
-                else -> view.exploreError
-            }
-            if (status != null) {
-                item {
-                    ListItem(
-                        leadingContent = { Icon(Icons.Outlined.CloudOff, null) },
-                        headlineContent = { Text(status, style = MaterialTheme.typography.bodyMedium) },
-                    )
-                }
-            }
-            if (view.area != null) {
-                item {
-                    AssistChip(
-                        onClick = { core.update(Event.SearchArea(null)) },
-                        label = { Text("Map area") },
-                        trailingIcon = { Icon(Icons.Filled.Close, "Clear map area") },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-            }
+            item { ExploreNotices(core) }
             items(view.explore, key = { it.uri }) { occurrence ->
                 OccurrenceItem(
                     occurrence,
@@ -503,15 +547,6 @@ private fun ExploreList(core: Core, navigation: NavHostController, contentPaddin
                     Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
                         CircularProgressIndicator()
                     }
-                }
-            }
-        }
-        if (view.explore.isEmpty()) {
-            Box(Modifier.fillMaxSize(), Alignment.Center) {
-                if (view.exploreLoading) {
-                    CircularProgressIndicator()
-                } else {
-                    Text("No occurrences", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

@@ -451,4 +451,21 @@ object Dates {
             moment.format(DateTimeFormatter.ofLocalizedDate(style))
         }
     }
+
+    /**
+     * A short date for grid cards: month and day, with the time when there
+     * is one, this year ("Nov 12, 10:14 AM"); month, day and year, without
+     * the time, for other years ("Sep 14, 2025").
+     */
+    fun short(text: String?): String? {
+        val moment = parse(text)?.atZoneSameInstant(ZoneId.systemDefault()) ?: return null
+        val skeleton = when {
+            moment.year != java.time.LocalDate.now().year -> "MMMdyyyy"
+            text!!.length > 10 -> "MMMdjmm"
+            else -> "MMMd"
+        }
+        val locale = java.util.Locale.getDefault()
+        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton)
+        return moment.format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
 }
