@@ -241,14 +241,16 @@ struct ExploreView: View {
         }
     }
 
+    /// The map runs under both toolbars, like the list does; the search
+    /// buttons stay inside the safe area, just below the top one.
     private var map: some View {
-        OccurrenceMap(
-            occurrences: core.view.explore,
-            visibleArea: $visibleArea,
-            selected: $selected
-        )
-        .ignoresSafeArea(edges: .bottom)
-        .overlay(alignment: .top) {
+        ZStack(alignment: .top) {
+            OccurrenceMap(
+                occurrences: core.view.explore,
+                visibleArea: $visibleArea,
+                selected: $selected
+            )
+            .ignoresSafeArea()
             HStack {
                 Button("Search This Area", systemImage: "arrow.clockwise") {
                     core.update(.searchArea(visibleArea))
