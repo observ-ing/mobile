@@ -743,6 +743,17 @@ fn yours_keeps_only_the_signed_in_users_occurrences_in_a_map_area() {
 }
 
 #[test]
+fn an_observer_with_an_empty_display_name_is_shown_by_handle() {
+    let mut shell = signed_in();
+    let mut unnamed = occurrence("at://a/1", "Trifolium microdon", None);
+    unnamed["observer"] = json!({"did": "did:plc:test", "handle": "test.bsky.social",
+        "displayName": ""});
+    shell.send(Event::RefreshExplore);
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": [unnamed]}));
+    assert_eq!(shell.view().explore[0].observer, "test.bsky.social");
+}
+
+#[test]
 fn yours_turned_on_before_the_user_loads_applies_once_they_do() {
     let mut shell = started(Some("tok"), true);
     shell.answer_storage();

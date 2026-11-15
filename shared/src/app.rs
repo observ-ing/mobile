@@ -466,10 +466,12 @@ impl Model {
                 .or_else(|| scientific_name.clone())
                 .unwrap_or_else(|| "Unidentified".into()),
             scientific_name,
-            observer: observer
-                .display_name
-                .clone()
-                .or_else(|| observer.handle.clone())
+            // The appview sends "" for an account with no display name.
+            observer: [&observer.display_name, &observer.handle]
+                .into_iter()
+                .flatten()
+                .find(|name| !name.trim().is_empty())
+                .cloned()
                 .unwrap_or_else(|| observer.did.clone()),
             event_date: occurrence.event_date.clone(),
             latitude: occurrence.location.as_ref().map(|l| l.latitude),
