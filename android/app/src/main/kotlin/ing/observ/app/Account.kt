@@ -19,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -38,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.navigation.NavHostController
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -48,9 +48,10 @@ import org.json.JSONObject
 
 private const val SESSION_COOKIE = "session"
 
+/** Shown as a sheet from the account button on Explore. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountScreen(core: Core, navigation: NavHostController) {
+fun AccountSheet(core: Core, onDismiss: () -> Unit) {
     val view = core.view
     val scope = rememberCoroutineScope()
     var handle by remember { mutableStateOf("") }
@@ -77,10 +78,13 @@ fun AccountScreen(core: Core, navigation: NavHostController) {
         }
     }
 
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("Account") }) },
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(bottom = 24.dp)) {
+            Text(
+                "Account",
+                Modifier.padding(horizontal = 24.dp),
+                style = MaterialTheme.typography.titleLarge,
+            )
             if (view.signedIn) {
                 val user = view.user
                 ListItem(

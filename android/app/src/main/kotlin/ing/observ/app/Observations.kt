@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -32,7 +35,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -130,118 +131,56 @@ fun rememberPhotoSources(core: Core, onPhotos: (List<NewPhoto>, fromCamera: Bool
     )
 }
 
+/**
+ * Observations on this device that haven't uploaded yet, shown as a sheet
+ * over Explore. Closes itself once the last one is gone.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ObservationsScreen(core: Core, navigation: NavHostController) {
+fun QueueSheet(core: Core, navigation: NavHostController, onDismiss: () -> Unit) {
     val view = core.view
-    var showMenu by remember { mutableStateOf(false) }
-    val sources = rememberPhotoSources(core) { photos, fromCamera ->
-        navigation.openDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
+    LaunchedEffect(view.drafts.isEmpty()) { if (view.drafts.isEmpty()) onDismiss() }
+    val waiting = view.drafts.count {
+        it.status is DraftStatus.Queued || it.status is DraftStatus.Uploading
     }
-    LaunchedEffect(view.user?.did) { core.update(Event.LoadMine) }
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("Observations") }) },
-        floatingActionButton = {
-            Box {
-                FloatingActionButton(onClick = { showMenu = true }) {
-                    Icon(Icons.Filled.Add, "New observation")
-                }
-                DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Take photo") },
-                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
-                        onClick = {
-                            showMenu = false
-                            sources.takePhoto()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Choose photos") },
-                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
-                        onClick = {
-                            showMenu = false
-                            sources.choosePhotos()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("No photo") },
-                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
-                        onClick = {
-                            showMenu = false
-                            navigation.openDraft(core.newDraft(emptyList(), useDeviceLocation = true))
-                        },
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        PullToRefreshBox(
-            isRefreshing = false,
-            onRefresh = {
-                core.update(Event.SyncNow)
-                core.update(Event.LoadMine)
-            },
-            modifier = Modifier.padding(padding).fillMaxSize(),
-        ) {
-            LazyColumn(Modifier.fillMaxSize()) {
-                if (view.drafts.isNotEmpty()) {
-                    item { SectionHeader("On this device") }
-                    items(view.drafts, key = { it.id }) { draft ->
-                        DraftItem(core, draft, Modifier.clickable { navigation.openDraft(draft.id) })
-                        HorizontalDivider()
-                    }
-                    val waiting = view.drafts.count {
-                        it.status is DraftStatus.Queued || it.status is DraftStatus.Uploading
-                    }
-                    if (waiting > 0) {
-                        item {
-                            Text(
-                                when {
-                                    !view.online -> "$waiting will upload when you're back online."
-                                    !view.signedIn -> "$waiting will upload after you sign in."
-                                    else -> "Uploading $waiting."
-                                },
-                                Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-                item { SectionHeader("Uploaded") }
-                if (!view.signedIn || view.mine.isEmpty()) {
-                    item {
-                        Text(
-                            when {
-                                !view.signedIn ->
-                                    "Sign in on the Account tab to upload and see your observations."
-                                view.online -> "Nothing uploaded yet."
-                                else -> "Offline."
-                            },
-                            Modifier.padding(16.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                items(view.mine, key = { it.uri }) { occurrence ->
-                    OccurrenceItem(
-                        occurrence,
-                        Modifier.clickable { navigation.openOccurrence(occurrence.uri) },
-                    )
-                    HorizontalDivider()
-                }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Text(
+            "Upload queue",
+            Modifier.padding(horizontal = 24.dp),
+            style = MaterialTheme.typography.titleLarge,
+        )
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            items(view.drafts, key = { it.id }) { draft ->
+                DraftItem(
+                    core, draft,
+                    Modifier.clickable {
+                        onDismiss()
+                        navigation.openDraft(draft.id)
+                    },
+                )
             }
         }
+        Text(
+            when {
+                waiting == 0 -> "These stay on this device until you upload them."
+                !view.online -> "$waiting will upload when you're back online."
+                !view.signedIn -> "$waiting will upload after you sign in."
+                else -> "Uploading $waiting."
+            },
+            Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(
+            onClick = { core.update(Event.SyncNow) },
+            enabled = waiting > 0 && view.online && view.signedIn,
+            modifier = Modifier.align(Alignment.End).padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Icon(Icons.Filled.Refresh, null)
+            Text("Try uploading now", Modifier.padding(start = 8.dp))
+        }
     }
-}
-
-@Composable
-private fun SectionHeader(text: String) {
-    Text(
-        text,
-        Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-    )
 }
 
 @Composable

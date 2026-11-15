@@ -1,5 +1,12 @@
 package ing.observ.app
 
+import android.provider.Settings
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,33 +15,65 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.IconToggleButtonColors
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -44,10 +83,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ElevatedToggleButton
+import androidx.compose.material3.ElevatedToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonSize
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +103,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
@@ -76,53 +126,277 @@ import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 
+/**
+ * The app's root screen. Buttons float over the list or map: the upload
+ * queue, filters and account along the top, and a floating toolbar with the
+ * view switch, "Yours" and an add button along the bottom.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(core: Core, navigation: NavHostController) {
     var showMap by rememberSaveable { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showAccount by remember { mutableStateOf(false) }
+    var showAddMenu by remember { mutableStateOf(false) }
     val view = core.view
+    // "Yours" has its own toggle, so it doesn't count here.
     val filtered = view.filters.run { taxon != null || startDate != null || endDate != null }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Explore") },
-                actions = {
-                    SingleChoiceSegmentedButtonRow {
-                        listOf("List", "Map").forEachIndexed { index, label ->
-                            SegmentedButton(
-                                selected = showMap == (index == 1),
-                                onClick = { showMap = index == 1 },
-                                shape = SegmentedButtonDefaults.itemShape(index, 2),
-                            ) { Text(label) }
-                        }
-                    }
-                    IconButton(onClick = { showFilters = true }) {
-                        BadgedBox(badge = { if (filtered) Badge() }) {
-                            Icon(Icons.Filled.FilterList, "Filters")
-                        }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            if (showMap) ExploreMap(core, navigation) else ExploreList(core, navigation)
+    val sources = rememberPhotoSources(core) { photos, fromCamera ->
+        navigation.openDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
+    }
+    // Room for the floating buttons, so content can scroll clear of them.
+    val bars = WindowInsets.systemBars.asPaddingValues()
+    val contentPadding = PaddingValues(
+        top = bars.calculateTopPadding() + 72.dp,
+        bottom = bars.calculateBottomPadding() + 104.dp,
+    )
+    // No Scaffold here, so the theme's background is set directly; without
+    // it the window's default white shows wherever the list doesn't draw.
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (showMap) {
+            ExploreMap(core, navigation, contentPadding)
+        } else {
+            ExploreList(core, navigation, contentPadding)
+        }
+        // One shadow for everything floating over the content. Their defaults
+        // differ (tonal buttons and toolbar 0 dp, raised toggle 1 dp, FAB
+        // 6 dp); the FAB's is the one meant for floating over scrolling content.
+        // Android lights shadows from above the top of the screen, so the top
+        // row's shadows look fainter than the bottom row's at the same
+        // elevation, and raising it further barely changes that.
+        val floating = 6.dp
+        // Tonal icon buttons take no elevation, so they get a shadow in their
+        // own circular shape instead. Their circle is normally 40 dp inside a
+        // 48 dp touch area, and a shadow on that area would ring the circle,
+        // so the circle fills all 48 dp. The queue button matches the height.
+        val topHeight = 48.dp
+        val floatingCircle = Modifier.size(topHeight).shadow(floating, CircleShape)
+        // The mark in place of a title, as the design system asks for app
+        // bars, centered on the screen rather than between the buttons. It
+        // sits on a solid circle, so the list doesn't show through the
+        // magnifier's ring, with the design system's clear space of half the
+        // mark's width around it. No shadow: it's a label, not a button.
+        Surface(
+            Modifier.align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(vertical = 8.dp)
+                .size(topHeight),
+            shape = CircleShape,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Image(painterResource(R.drawable.mark), "Observ.ing", Modifier.size(24.dp))
+            }
+        }
+        Row(
+            Modifier.align(Alignment.TopStart).fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (view.drafts.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = { showQueue = true },
+                    modifier = Modifier.height(topHeight),
+                    elevation = ButtonDefaults.filledTonalButtonElevation(
+                        defaultElevation = floating,
+                        focusedElevation = floating,
+                        hoveredElevation = floating,
+                    ),
+                ) {
+                    Icon(Icons.Filled.Upload, null)
+                    Text("${view.drafts.size} to upload", Modifier.padding(start = 8.dp))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            FilledTonalIconButton(onClick = { showFilters = true }, modifier = floatingCircle) {
+                BadgedBox(badge = { if (filtered) Badge() }) {
+                    Icon(Icons.Filled.FilterList, "Filters")
+                }
+            }
+            FilledTonalIconButton(onClick = { showAccount = true }, modifier = floatingCircle) {
+                Icon(Icons.Filled.AccountCircle, "Account")
+            }
+        }
+        // The toolbar and the add button sit at opposite corners rather than
+        // in the toolbar's own FAB slot, which centers them as a pair.
+        val bottomCorners = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 16.dp).padding(bottom = 16.dp)
+        // One height for the bottom row, so the row's centers line up: the FAB's and the
+        // Medium toggle's 56 dp, below the toolbar's 64 dp default.
+        val barHeight = 56.dp
+        // The active view gets a filled background, not just a tinted icon.
+        // The toolbar's own content color for the unselected view: these
+        // colors are built outside the toolbar, where the default is black.
+        val viewColors = IconButtonDefaults.iconToggleButtonColors(
+            contentColor =
+                FloatingToolbarDefaults.standardFloatingToolbarColors().toolbarContentColor,
+            checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        // "Yours" floats beside the view switch rather than inside it, since
+        // it filters what's shown instead of choosing how to show it.
+        Row(
+            Modifier.align(Alignment.BottomStart).then(bottomCorners),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HorizontalFloatingToolbar(
+                expanded = true,
+                modifier = Modifier.height(barHeight),
+                // Half the default vertical padding, so 48 dp buttons fit.
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                expandedShadowElevation = floating,
+            ) {
+                ViewToggle(
+                    selected = !showMap,
+                    onSelect = { showMap = false },
+                    filled = Icons.AutoMirrored.Filled.ViewList,
+                    outlined = Icons.AutoMirrored.Outlined.ViewList,
+                    label = "List",
+                    colors = viewColors,
+                )
+                ViewToggle(
+                    selected = showMap,
+                    onSelect = { showMap = true },
+                    filled = Icons.Filled.Map,
+                    outlined = Icons.Outlined.Map,
+                    label = "Map",
+                    colors = viewColors,
+                )
+            }
+            if (view.signedIn) {
+                val mine = view.filters.mine
+                ElevatedToggleButton(
+                    checked = mine,
+                    onCheckedChange = {
+                        core.update(Event.SetFilters(view.filters.copy(mine = it)))
+                    },
+                    modifier = Modifier.height(barHeight),
+                    buttonSize = ToggleButtonSize.Medium,
+                    elevation = ElevatedToggleButtonDefaults.elevation(
+                        defaultElevation = floating,
+                        focusedElevation = floating,
+                        hoveredElevation = floating,
+                    ),
+                    // A check as well as the color change, so "on" doesn't
+                    // rely on color alone.
+                    icon = if (mine) ({ Icon(Icons.Filled.Check, null) }) else null,
+                ) { Text("Yours") }
+            }
+        }
+        Box(Modifier.align(Alignment.BottomEnd).then(bottomCorners)) {
+            // A plain FAB: the toolbar's own FAB variant expects the toolbar's
+            // FAB slot to size it, and fills the screen without one.
+            FloatingActionButton(
+                onClick = { showAddMenu = true },
+                modifier = Modifier.size(barHeight),
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = floating),
+            ) {
+                Icon(Icons.Filled.Add, "Add observation")
+            }
+            DropdownMenu(showAddMenu, onDismissRequest = { showAddMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Take photo") },
+                    leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                    onClick = {
+                        showAddMenu = false
+                        sources.takePhoto()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Choose photos") },
+                    leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                    onClick = {
+                        showAddMenu = false
+                        sources.choosePhotos()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("No photo") },
+                    leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                    onClick = {
+                        showAddMenu = false
+                        navigation.openDraft(
+                            core.newDraft(emptyList(), useDeviceLocation = true),
+                        )
+                    },
+                )
+            }
         }
     }
     if (showFilters) FiltersSheet(core) { showFilters = false }
+    if (showQueue) QueueSheet(core, navigation) { showQueue = false }
+    if (showAccount) AccountSheet(core) { showAccount = false }
+}
+
+/**
+ * One option of Explore's view switch: an outlined icon while inactive, a
+ * filled one while active. Becoming active, the icon swells briefly and
+ * fills at the peak. The motion is skipped when the device's animations are
+ * off, and for the selection already showing when the screen appears.
+ */
+@Composable
+private fun ViewToggle(
+    selected: Boolean,
+    onSelect: () -> Unit,
+    filled: ImageVector,
+    outlined: ImageVector,
+    label: String,
+    colors: IconToggleButtonColors,
+) {
+    val context = LocalContext.current
+    val animate = remember {
+        Settings.Global.getFloat(
+            context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        ) != 0f
+    }
+    val scale = remember { Animatable(1f) }
+    var showFilled by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (selected && !showFilled && animate) {
+            scale.animateTo(1.2f, tween(90))
+            showFilled = true
+            scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+        } else {
+            showFilled = selected
+        }
+    }
+    IconToggleButton(checked = selected, onCheckedChange = { onSelect() }, colors = colors) {
+        Icon(
+            if (showFilled) filled else outlined,
+            label,
+            Modifier.graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExploreList(core: Core, navigation: NavHostController) {
+private fun ExploreList(core: Core, navigation: NavHostController, contentPadding: PaddingValues) {
     val view = core.view
+    val refreshing = view.exploreLoading && view.explore.isNotEmpty()
+    val refresh = rememberPullToRefreshState()
     PullToRefreshBox(
-        isRefreshing = view.exploreLoading && view.explore.isNotEmpty(),
+        isRefreshing = refreshing,
         onRefresh = { core.update(Event.RefreshExplore) },
         modifier = Modifier.fillMaxSize(),
+        state = refresh,
+        // Below the floating buttons rather than among them.
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = refresh,
+                isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .padding(top = contentPadding.calculateTopPadding()),
+            )
+        },
     ) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
             val status = when {
                 !view.online && view.exploreFromCache ->
                     "Offline. Showing occurrences saved earlier."
@@ -176,7 +450,7 @@ private fun ExploreList(core: Core, navigation: NavHostController) {
 }
 
 @Composable
-private fun ExploreMap(core: Core, navigation: NavHostController) {
+private fun ExploreMap(core: Core, navigation: NavHostController, contentPadding: PaddingValues) {
     val view = core.view
     var visible by remember { mutableStateOf<Bbox?>(null) }
     val shown = remember { arrayOf<List<OccurrenceView>?>(null) }
@@ -238,7 +512,8 @@ private fun ExploreMap(core: Core, navigation: NavHostController) {
                 }
             },
             text = { Text("Search this area") },
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+            modifier = Modifier.align(Alignment.TopCenter)
+                .padding(top = contentPadding.calculateTopPadding()),
         )
     }
 }
@@ -250,6 +525,7 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
     var taxon by remember { mutableStateOf(current.taxon.orEmpty()) }
     var start by remember { mutableStateOf(current.startDate) }
     var end by remember { mutableStateOf(current.endDate) }
+    var mine by remember { mutableStateOf(current.mine) }
     var pickDates by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -257,6 +533,18 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("Filters", style = MaterialTheme.typography.titleLarge)
+            if (core.view.signedIn) {
+                // The same setting as the Yours button on Explore.
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("All", "Yours").forEachIndexed { index, label ->
+                        SegmentedButton(
+                            selected = mine == (index == 1),
+                            onClick = { mine = index == 1 },
+                            shape = SegmentedButtonDefaults.itemShape(index, 2),
+                        ) { Text(label) }
+                    }
+                }
+            }
             OutlinedTextField(
                 value = taxon,
                 onValueChange = {
@@ -288,8 +576,6 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
                     onDismiss()
                 }) { Text("Clear") }
                 Button(onClick = {
-                    // "Yours" isn't in this sheet yet, so keep whatever it was.
-                    val mine = core.view.filters.mine
                     core.update(
                         Event.SetFilters(Filters(taxon.trim().ifEmpty { null }, start, end, mine))
                     )
