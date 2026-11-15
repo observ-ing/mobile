@@ -6,9 +6,9 @@ use crux_kv::{KeyValueOperation, KeyValueResponse, KeyValueResult, value::Value}
 use serde_json::{Value as Json, json};
 
 use crate::{
-    DRAFTS_KEY, EXPLORE_CACHE_KEY, Effect, Event, Model, Observing, ViewModel,
+    DRAFTS_KEY, EXPLORE_CACHE_KEY, Effect, Event, GRID_SIZE_KEY, Model, Observing, ViewModel,
     capabilities::{FileOperation, FileResult, Fix, LocationResult},
-    model::{Bbox, DraftStatus, Filters, NewPhoto, TaxonPick},
+    model::{Bbox, DraftStatus, Filters, GridSize, NewPhoto, TaxonPick},
 };
 
 /// Runs the app the way a shell would: collects the effects each update asks
@@ -751,6 +751,43 @@ fn an_observer_with_an_empty_display_name_is_shown_by_handle() {
     shell.send(Event::RefreshExplore);
     shell.answer_json("/api/feeds/explore", json!({"occurrences": [unnamed]}));
     assert_eq!(shell.view().explore[0].observer, "test.bsky.social");
+}
+
+#[test]
+fn explore_occurrences_carry_what_grid_cards_show() {
+    let mut shell = signed_in();
+    let mut pictured = occurrence("at://a/1", "Quercus agrifolia", None);
+    pictured["observer"]["avatar"] = json!("https://cdn.example/avatar.jpg");
+    pictured["images"] = json!([
+        {"url": "/media/blob/did:plc:me/one"},
+        {"url": "/media/blob/did:plc:me/two"},
+    ]);
+    shell.send(Event::RefreshExplore);
+    shell.answer_json("/api/feeds/explore", json!({"occurrences": [pictured]}));
+    let card = &shell.view().explore[0];
+    assert_eq!(
+        card.observer_avatar.as_deref(),
+        Some("https://cdn.example/avatar.jpg")
+    );
+    assert_eq!(card.rank.as_deref(), Some("species"));
+    assert_eq!(card.image_urls.len(), 2);
+}
+
+#[test]
+fn the_grid_size_is_saved_and_restored_at_launch() {
+    let mut shell = started(None, false);
+    shell.answer_storage();
+    assert_eq!(shell.view().grid_size, GridSize::Automatic);
+
+    shell.send(Event::SetGridSize(GridSize::ExtraLarge));
+    assert_eq!(shell.view().grid_size, GridSize::ExtraLarge);
+    let writes = shell.answer_storage();
+    let (key, saved) = writes.last().unwrap();
+    assert_eq!(key, GRID_SIZE_KEY);
+
+    let mut relaunched = started(None, false);
+    relaunched.answer_read(GRID_SIZE_KEY, saved);
+    assert_eq!(relaunched.view().grid_size, GridSize::ExtraLarge);
 }
 
 #[test]

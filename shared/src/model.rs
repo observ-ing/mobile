@@ -115,6 +115,22 @@ pub struct Filters {
     pub mine: bool,
 }
 
+/// How big Explore's grid cards are. Automatic leaves it to the shell, which
+/// picks by the width it has; pinching the grid or choosing in Account sets
+/// one of the others. Kept per device, since the right size depends on the
+/// screen.
+#[derive(Facet, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub enum GridSize {
+    #[default]
+    Automatic,
+    Small,
+    Medium,
+    Large,
+    /// One card per row.
+    ExtraLarge,
+}
+
 #[derive(Facet, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Bbox {
     pub min_lat: f64,

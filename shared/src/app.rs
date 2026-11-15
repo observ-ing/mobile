@@ -16,11 +16,12 @@ use crate::{
     capabilities::{
         FileOperation, FileResult, Fix, LocationOperation, current_location, file_request,
     },
-    model::{Bbox, Draft, DraftStatus, Filters, NewPhoto, RemoteImage, TaxonPick, User},
+    model::{Bbox, Draft, DraftStatus, Filters, GridSize, NewPhoto, RemoteImage, TaxonPick, User},
 };
 
 pub const DRAFTS_KEY: &str = "drafts";
 pub const EXPLORE_CACHE_KEY: &str = "explore_cache";
+pub const GRID_SIZE_KEY: &str = "grid_size";
 /// How many explore results are saved for viewing offline.
 const CACHED_OCCURRENCES: usize = 200;
 
@@ -130,6 +131,7 @@ pub enum Event {
     SearchTaxa {
         query: String,
     },
+    SetGridSize(GridSize),
 
     #[serde(skip)]
     #[facet(skip)]
@@ -137,6 +139,9 @@ pub enum Event {
     #[serde(skip)]
     #[facet(skip)]
     ExploreCacheLoaded(Option<Vec<u8>>),
+    #[serde(skip)]
+    #[facet(skip)]
+    GridSizeLoaded(Option<Vec<u8>>),
     #[serde(skip)]
     #[facet(skip)]
     GotUser(#[facet(opaque)] ApiResult<MeResponse>),
@@ -208,6 +213,7 @@ pub struct Model {
     pub mine: Vec<Occurrence>,
     pub taxon_query: String,
     pub taxon_results: Vec<TaxonPick>,
+    pub grid_size: GridSize,
 }
 
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -233,6 +239,9 @@ pub struct OccurrenceView {
     pub title: String,
     pub scientific_name: Option<String>,
     pub observer: String,
+    pub observer_avatar: Option<String>,
+    /// The rank of the identification, as the server sends it ("species").
+    pub rank: Option<String>,
     pub event_date: Option<String>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -259,6 +268,7 @@ pub struct ViewModel {
     pub area: Option<Bbox>,
     pub mine: Vec<OccurrenceView>,
     pub taxon_results: Vec<TaxonPick>,
+    pub grid_size: GridSize,
 }
 
 #[derive(Default)]
@@ -473,6 +483,8 @@ impl Model {
                 .find(|name| !name.trim().is_empty())
                 .cloned()
                 .unwrap_or_else(|| observer.did.clone()),
+            observer_avatar: observer.avatar.clone(),
+            rank: taxonomy.and_then(|t| t.rank.clone()),
             event_date: occurrence.event_date.clone(),
             latitude: occurrence.location.as_ref().map(|l| l.latitude),
             longitude: occurrence.location.as_ref().map(|l| l.longitude),
@@ -507,6 +519,8 @@ impl App for Observing {
                     KeyValue::get(DRAFTS_KEY).then_send(|r| Event::DraftsLoaded(r.ok().flatten())),
                     KeyValue::get(EXPLORE_CACHE_KEY)
                         .then_send(|r| Event::ExploreCacheLoaded(r.ok().flatten())),
+                    KeyValue::get(GRID_SIZE_KEY)
+                        .then_send(|r| Event::GridSizeLoaded(r.ok().flatten())),
                     model.reload_explore(),
                 ];
                 if online && model.token.is_some() {
@@ -922,6 +936,20 @@ impl App for Observing {
                 }
                 render()
             }
+            Event::SetGridSize(size) => {
+                model.grid_size = size;
+                let save =
+                    KeyValue::set(GRID_SIZE_KEY, serde_json::to_vec(&size).unwrap_or_default())
+                        .then_send(|_| Event::Stored);
+                Command::all([save, render()])
+            }
+            Event::GridSizeLoaded(bytes) => {
+                let Some(size) = bytes.and_then(|b| serde_json::from_slice(&b).ok()) else {
+                    return Command::done();
+                };
+                model.grid_size = size;
+                render()
+            }
             Event::Stored => Command::done(),
         }
     }
@@ -967,6 +995,7 @@ impl App for Observing {
             can_load_more: model.cursor.is_some() && model.area.is_none(),
             filters: model.filters.clone(),
             area: model.area,
+            grid_size: model.grid_size,
             mine: model
                 .mine
                 .iter()
