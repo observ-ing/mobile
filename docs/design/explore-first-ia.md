@@ -28,7 +28,7 @@ The tab bar goes away. Explore is the only root screen. Everything else is reach
 | Position | Item | Notes |
 | --- | --- | --- |
 | Leading | List / Map switch | A third option, Grid, is planned but out of scope here. |
-| Leading | "Yours" toggle | Signed in only. Same setting as the Filters sheet's Observer option. |
+| Leading | All / Yours | Signed in only. Same setting as the Filters sheet's Observer option. |
 | Trailing | "+" | Opens the existing Add menu: take photo, choose photos, no photo. |
 
 On the map, "Search this area" stays centered below the top row. List rows scroll under both
@@ -40,9 +40,12 @@ rows.
 
 - Top row: toolbar items in `.topBarLeading` (queue) and `.topBarTrailing` (Filters, avatar).
   Use the system's glass and scroll edge effect; don't add custom backgrounds.
-- Bottom row: `.bottomBar` toolbar items in three groups: the segmented `Picker` for List/Map,
-  the "Yours" toggle, and "+" as the one `.prominent` item on the trailing side.
-- Keep symbols plain (no circled variants) and monochrome; only "+" is tinted.
+- Bottom row: `.bottomBar` toolbar items in three groups: the segmented `Picker` for List/Map
+  (icons only), a pop-up `Menu` naming whose observations are shown ("All" or "Yours", with an
+  inline `Picker` that checks the current one), and "+" on the trailing side. The menu's label
+  turns the accent color while "Yours" is chosen; a button-style `Toggle` had no selected
+  state that looked native in a toolbar.
+- Keep symbols plain (no circled variants) and monochrome.
 - Queue, Account and Filters are `.sheet`s with their own `NavigationStack`.
 
 The HIG asks for at most about three groups per toolbar and for text-labeled items (like
@@ -51,9 +54,9 @@ should be a third segment in the existing `Picker`, not a fourth group.
 
 ### Android (Compose, Material 3)
 
-- Bottom: a floating toolbar holding List and Map as icon toggle buttons and "Yours" as a text
-  toggle, with a `FloatingActionButton` for "+" beside it. Only the FAB is emphasized. No square
-  buttons inside the floating toolbar.
+- Bottom: a floating toolbar holding List and Map as icon toggle buttons, a separate elevated
+  "Yours" toggle button beside it, and a `FloatingActionButton` for "+" at the trailing end.
+  Only the FAB is emphasized. No square buttons inside the floating toolbar.
 - Top: the queue as a tonal button, Filters as an icon button, the avatar. Material 3 places
   floating toolbars at the bottom, so these float as separate buttons.
 - Queue, Account and Filters are `ModalBottomSheet`s.
@@ -69,7 +72,7 @@ should be a third segment in the existing `Picker`, not a fourth group.
 - **Yours:** filters Explore, list and map, to the signed-in user's observations. Turning it on
   or off updates the Filters sheet's Observer option, and the reverse. It persists like the
   other filters.
-- **Signed out:** no "Yours" toggle and no Observer option. The avatar opens the sign-in form
+- **Signed out:** no All / Yours control and no Observer option. The avatar opens the sign-in form
   in the Account sheet.
 - **Account sheet:** profile, connection status, sign out. "Your observations" is no longer
   listed here.

@@ -3,8 +3,8 @@ import SharedTypes
 import SwiftUI
 
 /// The app's root screen. The top toolbar opens the upload queue, filters and
-/// account; the bottom toolbar switches views, toggles "Yours" and adds an
-/// observation.
+/// account; the bottom toolbar switches views, picks whose observations to
+/// show and adds an observation.
 struct ExploreView: View {
     private enum Mode: String, CaseIterable {
         case list = "List"
@@ -32,7 +32,7 @@ struct ExploreView: View {
     @State private var visibleArea: Bbox?
     @State private var selected: OccurrenceView?
 
-    /// "Yours" has its own toggle, so it doesn't count here.
+    /// "Yours" has its own menu, so it doesn't count here.
     private var hasFilters: Bool {
         let filters = core.view.filters
         return filters.taxon != nil || filters.startDate != nil || filters.endDate != nil
@@ -157,10 +157,7 @@ struct ExploreView: View {
         // puts a second glass capsule behind it.
         .withoutSharedBackground()
         if core.view.signedIn {
-            ToolbarItem(placement: .bottomBar) {
-                Toggle("Yours", isOn: mine)
-                    .toggleStyle(.button)
-            }
+            ToolbarItem(placement: .bottomBar) { observerMenu }
         }
         BottomBarSpacer()
         ToolbarItem(placement: .bottomBar) {
@@ -176,6 +173,31 @@ struct ExploreView: View {
                 }
             }
         }
+    }
+
+    /// Whose observations Explore shows, as a pop-up menu: the button names
+    /// the current choice, and the menu checks it, so there's no selected
+    /// state to invent.
+    private var observerMenu: some View {
+        Menu {
+            Picker("Show", selection: mine) {
+                Label("All Observations", systemImage: "person.2").tag(false)
+                Label("Yours", systemImage: "person").tag(true)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            // An HStack rather than a Label: toolbars show a Label's icon
+            // only, and the choice needs to be readable.
+            HStack(spacing: 4) {
+                Text(core.view.filters.mine ? "Yours" : "All")
+                Image(systemName: "chevron.up.chevron.down")
+                    .imageScale(.small)
+            }
+            // Green while filtered, so it reads at a glance.
+            .foregroundStyle(core.view.filters.mine ? Color.accentColor : Color.primary)
+        }
+        .accessibilityLabel("Show")
+        .accessibilityValue(core.view.filters.mine ? "Yours" : "All Observations")
     }
 
     private func open(_ id: String) {
@@ -345,7 +367,7 @@ struct FiltersView: View {
                     } header: {
                         Text("Observer")
                     } footer: {
-                        Text("Same as the Yours button on Explore.")
+                        Text("Same as the All and Yours menu on Explore.")
                     }
                 }
                 Section {
