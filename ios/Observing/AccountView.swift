@@ -66,8 +66,8 @@ struct AccountView: View {
                 } header: {
                     Text("Display")
                 } footer: {
-                    Text("Automatic picks Medium on iPhone and Large on wider screens. "
-                        + "You can also pinch the grid.")
+                    Text("Automatic picks Medium on narrow screens and Large on wide ones, "
+                        + "like iPad or iPhone in landscape. You can also pinch the grid.")
                 }
                 Section {
                     LabeledContent("Connection", value: core.view.online ? "Online" : "Offline")

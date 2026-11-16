@@ -55,20 +55,28 @@ extension GridSize {
 private let grow: CGFloat = 1.25
 private let shrink: CGFloat = 0.8
 
-/// Where each card is on screen, kept outside SwiftUI's state so scrolling
-/// doesn't redraw the grid. Only read when a pinch ends.
+/// Where each card is on screen, in global coordinates, kept outside SwiftUI's
+/// state so scrolling doesn't redraw the grid.
 private final class CardFrames {
     var frames: [String: CGRect] = [:]
+    /// The frames when the current pinch started, before any scaling.
+    var atPinchStart: [String: CGRect] = [:]
+    /// How far the grid is scrolled.
+    var offset: CGFloat = 0
 
+    /// The card that was at `point` when the pinch started.
     func card(at point: CGPoint) -> String? {
-        frames.first { $0.value.contains(point) }?.key
+        atPinchStart.first { $0.value.contains(point) }?.key
     }
 }
 
 /// Where the cards were on screen when a pinch changed the grid's size. While
 /// `settling` is false each card is drawn there, in the new layout; turning it
-/// on inside an animation moves every card to its new place.
+/// on inside an animation moves every card to its new place. Each pinch's
+/// morph has its own id, so a quick second pinch isn't settled or cleared by
+/// the first one's steps.
 private struct Morph {
+    let id = UUID()
     let from: [String: CGRect]
     var settling = false
 }
@@ -85,6 +93,12 @@ struct ExploreGrid<Notices: View>: View {
     @ViewBuilder let notices: Notices
 
     @State private var viewport = CGSize.zero
+    /// Where the grid is on screen, as drawn: during a pinch, scaled.
+    @State private var origin = CGPoint.zero
+    /// Where the grid was when the pinch started, before any scaling: a
+    /// pinch's location and scaling are in the grid's own space, and this
+    /// turns them into the global space the card frames are in.
+    @State private var pinchOrigin = CGPoint.zero
     /// How far the current pinch has gone: 1 is no change.
     @State private var zoom: CGFloat = 1
     /// What's drawn: the grid scaled about its top leading corner, then
@@ -92,9 +106,14 @@ struct ExploreGrid<Notices: View>: View {
     @State private var scale: CGFloat = 1
     @State private var shift = CGSize.zero
     @State private var pinchStart: CGPoint?
-    @State private var anchor: String?
+    /// True while fingers are pinching. SwiftUI resets it when a gesture is
+    /// cancelled, when `onEnded` never runs.
+    @GestureState private var pinching = false
+    @State private var position = ScrollPosition(idType: String.self)
     @State private var frames = CardFrames()
     @State private var morph: Morph?
+    /// The grid fades in from this after a size change with Reduce Motion on.
+    @State private var fade: Double = 1
     /// Taps on cards do nothing until then. A pinch runs alongside the
     /// cards' own taps, so a finger lifting at the end of one would
     /// otherwise open whatever card it was on.
@@ -118,19 +137,17 @@ struct ExploreGrid<Notices: View>: View {
 
     var body: some View {
         ScrollView {
-            // Lazy, so the spinner below the grid is only made, and only asks
-            // for the next page, once it scrolls into view. A plain stack makes
-            // it at once, and it never asked again.
-            LazyVStack(alignment: .leading, spacing: 8) {
-                notices
-                    .font(.footnote)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                LazyVGrid(
-                    columns: columns,
-                    // Medium cards have a name under the photo, which needs
-                    // room between rows.
-                    spacing: size == .medium ? 16 : size.gap
-                ) {
+            // The lazy grid is the scroll view's own content, so scrolling to a
+            // card's id finds it. The notices and the spinner are its header
+            // and footer; the footer is only made, and only asks for the next
+            // page, once it scrolls into view.
+            LazyVGrid(
+                columns: columns,
+                // Medium cards have a name under the photo, which needs room
+                // between rows.
+                spacing: size == .medium ? 16 : size.gap
+            ) {
+                Section {
                     ForEach(core.view.explore, id: \.uri) { occurrence in
                         Button {
                             if Date.now >= ignoreTapsUntil { onOpen(occurrence) }
@@ -142,48 +159,65 @@ struct ExploreGrid<Notices: View>: View {
                             // Drawn where it was before the size changed, then
                             // eased to where it is now. A card that wasn't on
                             // screen then fades in instead.
-                            let frame = proxy.frame(in: .named("grid"))
-                            let from = morph.flatMap { $0.settling ? nil : $0.from[occurrence.uri] }
+                            let frame = proxy.frame(in: .global)
+                            let from = morph.flatMap {
+                                $0.settling ? nil : $0.from[occurrence.uri]
+                            }
                             let start = from.map { $0.width / max(frame.width, 1) } ?? 1
+                            let arriving = morph.map { !$0.settling } == true && from == nil
                             return content
                                 .scaleEffect(start, anchor: .topLeading)
                                 .offset(
                                     x: from.map { $0.minX - frame.minX } ?? 0,
                                     y: from.map { $0.minY - frame.minY } ?? 0
                                 )
-                                .opacity(morph != nil && morph?.settling == false && from == nil ? 0 : 1)
+                                .opacity(arriving ? 0 : 1)
                         }
                         .onGeometryChange(for: CGRect.self) {
-                            $0.frame(in: .named("grid"))
+                            $0.frame(in: .global)
                         } action: { frame in
                             frames.frames[occurrence.uri] = frame
                         }
                         .onDisappear { [frames] in frames.frames[occurrence.uri] = nil }
                     }
-                }
-                .scrollTargetLayout()
-                // A single column stops widening at 600 points, so an iPad
-                // doesn't get one card the width of the screen.
-                .frame(maxWidth: size == .extraLarge ? 600 : .infinity)
-                .frame(maxWidth: .infinity)
-                if core.view.canLoadMore {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        // Asks again whenever a page arrives while it's still
-                        // in view, as at Small, where a page can fit on one
-                        // screen. The core ignores the ask while a page loads.
-                        .task(id: core.view.explore.count) { core.update(.loadMoreExplore) }
+                } header: {
+                    notices
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } footer: {
+                    if core.view.canLoadMore {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            // Asks again whenever a page arrives while it's
+                            // still in view, as at Small, where a page can fit
+                            // on one screen. The core ignores the ask while a
+                            // page loads.
+                            .task(id: core.view.explore.count) {
+                                core.update(.loadMoreExplore)
+                            }
+                    }
                 }
             }
+            .scrollTargetLayout()
+            // A single column stops widening at 600 points, so an iPad doesn't
+            // get one card the width of the screen.
+            .frame(maxWidth: size == .extraLarge ? 600 : .infinity)
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
+            .opacity(fade)
         }
-        .scrollPosition(id: $anchor, anchor: .center)
-        .coordinateSpace(.named("grid"))
+        .scrollPosition($position, anchor: .center)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, offset in
+            frames.offset = offset
+        }
         .background(size == .large || size == .extraLarge
             ? Color(.systemGroupedBackground)
             : Color(.systemBackground))
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            viewport = $0.size
+            origin = $0.origin
+        }
         .simultaneousGesture(pinch)
         // Transforms what's on screen rather than the whole scroll content,
         // so card frames and the pinch's location stay in the same unscaled
@@ -203,14 +237,33 @@ struct ExploreGrid<Notices: View>: View {
             }
         }
         .sensoryFeedback(.selection, trigger: target) { _, new in new != nil }
+        .onChange(of: pinching) { _, active in
+            guard !active else { return }
+            // A cancelled pinch (a call, the app going to the background)
+            // never reaches onEnded, which would leave taps ignored and the
+            // grid scaled. Checked a turn later, after onEnded has had its go.
+            Task { @MainActor in
+                guard pinchStart != nil else { return }
+                pinchStart = nil
+                zoom = 1
+                ignoreTapsUntil = .now.addingTimeInterval(0.5)
+                withAnimation(.spring(duration: 0.3)) {
+                    scale = 1
+                    shift = .zero
+                }
+            }
+        }
         .refreshable { core.update(.refreshExplore) }
     }
 
     private var pinch: some Gesture {
         MagnifyGesture()
+            .updating($pinching) { _, active, _ in active = true }
             .onChanged { value in
                 if pinchStart == nil {
                     pinchStart = value.startLocation
+                    pinchOrigin = origin
+                    frames.atPinchStart = frames.frames
                     ignoreTapsUntil = .distantFuture
                 }
                 // Past the smallest or largest size the grid only gives a
@@ -241,51 +294,75 @@ struct ExploreGrid<Notices: View>: View {
                     }
                     return
                 }
-                // Reduce Motion skips the live scaling, so the new size
-                // cross-fades in instead.
+                let card = start.flatMap {
+                    frames.card(at: CGPoint(x: $0.x + pinchOrigin.x, y: $0.y + pinchOrigin.y))
+                }
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                // Reduce Motion skips the live scaling and the moving cards:
+                // the new size fades in instead. Its layout still changes at
+                // once; an animated change of the lazy grid's layout loses
+                // the scroll position.
                 guard !reduceMotion else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withTransaction(instant) {
+                        fade = 0
                         core.update(.setGridSize(chosen))
+                    }
+                    Task { @MainActor in
+                        if let card { await center(card) }
+                        withAnimation(.easeInOut(duration: 0.2)) { fade = 1 }
                     }
                     return
                 }
-                // Every card on screen, where the pinch left it.
-                let from = frames.frames.mapValues {
+                // Every card on screen, where the pinch left it: its frame at
+                // the start, scaled and moved the way the pinch drew it.
+                let from = frames.atPinchStart.mapValues {
                     CGRect(
-                        x: $0.minX * scale + shift.width,
-                        y: $0.minY * scale + shift.height,
+                        x: ($0.minX - pinchOrigin.x) * scale + shift.width + pinchOrigin.x,
+                        y: ($0.minY - pinchOrigin.y) * scale + shift.height + pinchOrigin.y,
                         width: $0.width * scale,
                         height: $0.height * scale
                     )
                 }
-                let card = start.flatMap(frames.card(at:))
                 // Change size at once, drawing each card where it was.
-                var instant = Transaction()
-                instant.disablesAnimations = true
+                let next = Morph(from: from)
                 withTransaction(instant) {
-                    morph = Morph(from: from)
+                    morph = next
                     scale = 1
                     shift = .zero
                     core.update(.setGridSize(chosen))
                 }
                 Task { @MainActor in
-                    // Once the new size has laid out, bring the card that was
-                    // under the fingers to the middle. Scrolling sooner, the
-                    // lazy grid places it by the old size's row heights. The
-                    // cards stay drawn where they were, whatever the scroll.
-                    if let card {
-                        withTransaction(instant) { anchor = card }
-                    }
+                    // Bring the card that was under the fingers to the
+                    // middle. The cards stay drawn where they were, whatever
+                    // the scroll.
+                    if let card { await center(card) }
+                    guard morph?.id == next.id else { return }
                     // Then move every card to its new place.
-                    Task { @MainActor in
-                        withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
-                            morph?.settling = true
-                        } completion: {
-                            morph = nil
-                        }
+                    withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
+                        morph?.settling = true
+                    } completion: {
+                        if morph?.id == next.id { morph = nil }
                     }
                 }
             }
+    }
+
+    /// Scrolls `card` to the middle of the screen once a new size has laid
+    /// out. The lazy grid places a card it hasn't made yet by estimate, so
+    /// this scrolls again, a frame apart, until a scroll no longer moves the
+    /// grid: the card is in the middle, or the list can't go any further.
+    private func center(_ card: String) async {
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        var last: CGFloat?
+        for _ in 0..<6 {
+            try? await Task.sleep(for: .milliseconds(16))
+            withTransaction(instant) { position.scrollTo(id: card, anchor: .center) }
+            try? await Task.sleep(for: .milliseconds(16))
+            if let last, abs(frames.offset - last) < 0.5 { return }
+            last = frames.offset
+        }
     }
 }
 
@@ -479,8 +556,13 @@ private struct Avatar: View {
 
 /// Photos the grid has shown, decoded, so a card made for a new grid size
 /// draws its photo at once instead of fetching it again behind a placeholder.
-/// NSCache drops them under memory pressure.
-private let gridImages = NSCache<NSURL, UIImage>()
+/// Capped at about ten pages of thumbnails; NSCache also drops them under
+/// memory pressure.
+private let gridImages: NSCache<NSURL, UIImage> = {
+    let cache = NSCache<NSURL, UIImage>()
+    cache.countLimit = 300
+    return cache
+}()
 
 /// An image from a URL, like AsyncImage, but drawn straight from memory when
 /// the grid has shown it before.
@@ -504,11 +586,16 @@ private struct CachedImage<Placeholder: View>: View {
             }
         }
         .task(id: url) {
-            guard let url else { return }
+            guard let url else {
+                image = nil
+                return
+            }
             if let cached = gridImages.object(forKey: url as NSURL) {
                 image = cached
                 return
             }
+            // A new URL that isn't in memory: don't keep showing the old one.
+            image = nil
             guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
             // Decode off the main thread, so scrolling doesn't stutter.
             let decoded = await Task.detached { UIImage(data: data)?.preparingForDisplay() }.value
