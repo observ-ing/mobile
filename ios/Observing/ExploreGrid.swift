@@ -118,7 +118,10 @@ struct ExploreGrid<Notices: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            // Lazy, so the spinner below the grid is only made, and only asks
+            // for the next page, once it scrolls into view. A plain stack makes
+            // it at once, and it never asked again.
+            LazyVStack(alignment: .leading, spacing: 8) {
                 notices
                     .font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -167,7 +170,10 @@ struct ExploreGrid<Notices: View>: View {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .padding()
-                        .onAppear { core.update(.loadMoreExplore) }
+                        // Asks again whenever a page arrives while it's still
+                        // in view, as at Small, where a page can fit on one
+                        // screen. The core ignores the ask while a page loads.
+                        .task(id: core.view.explore.count) { core.update(.loadMoreExplore) }
                 }
             }
             .padding(.horizontal, 16)
