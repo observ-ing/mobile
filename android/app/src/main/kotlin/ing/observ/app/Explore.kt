@@ -111,6 +111,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -244,7 +245,21 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                     }
                 }
                 FilledTonalIconButton(onClick = { showAccount = true }, modifier = floatingCircle) {
-                    Icon(Icons.Filled.AccountCircle, "Account")
+                    // The signed-in user's avatar once it loads, and a person
+                    // symbol until then, when they have none, or if it fails.
+                    val avatar = view.user?.avatar
+                    var failed by remember(avatar) { mutableStateOf(false) }
+                    if (avatar != null && !failed) {
+                        AsyncImage(
+                            model = avatar,
+                            contentDescription = "Account",
+                            contentScale = ContentScale.Crop,
+                            onError = { failed = true },
+                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        )
+                    } else {
+                        Icon(Icons.Filled.AccountCircle, "Account")
+                    }
                 }
             }
         }

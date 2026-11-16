@@ -141,12 +141,11 @@ struct ExploreView: View {
         }
         // Account sits apart from Filters rather than sharing its glass.
         TopBarFixedSpacer()
-        ToolbarItem(placement: .topBarTrailing) {
-            Button("Account", systemImage: core.view.signedIn
-                ? "person.crop.circle.fill"
-                : "person.crop.circle") {
-                    showAccount = true
-                }
+        AccountToolbarItem(
+            avatar: core.view.user?.avatar,
+            signedIn: core.view.signedIn
+        ) {
+            showAccount = true
         }
         ToolbarItem(placement: .bottomBar) {
             Picker("View", selection: $mode) {
@@ -310,6 +309,57 @@ struct ExploreView: View {
             }
             .padding(.top, 8)
         }
+    }
+}
+
+/// The account button. With a profile picture, the picture is the whole
+/// button, so the toolbar's glass doesn't ring it with padding.
+private struct AccountToolbarItem: ToolbarContent {
+    let avatar: String?
+    let signedIn: Bool
+    let action: () -> Void
+
+    private var button: some View {
+        Button(action: action) {
+            AccountIcon(avatar: avatar, signedIn: signedIn)
+        }
+        .accessibilityLabel("Account")
+    }
+
+    var body: some ToolbarContent {
+        if avatar.flatMap({ URL(string: $0) }) != nil {
+            ToolbarItem(placement: .topBarTrailing) { button }
+                .withoutSharedBackground()
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { button }
+        }
+    }
+}
+
+/// The account button's label: the signed-in user's avatar once it loads,
+/// and a person symbol until then or when they have none.
+private struct AccountIcon: View {
+    let avatar: String?
+    let signedIn: Bool
+
+    var body: some View {
+        if let avatar, let url = URL(string: avatar) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    placeholder
+                }
+            }
+            .frame(width: 44, height: 44)
+            .clipShape(.circle)
+        } else {
+            placeholder
+        }
+    }
+
+    private var placeholder: some View {
+        Image(systemName: signedIn ? "person.crop.circle.fill" : "person.crop.circle")
     }
 }
 
