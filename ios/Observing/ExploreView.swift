@@ -6,22 +6,23 @@ import SwiftUI
 /// account; the bottom toolbar switches views, picks whose observations to
 /// show and adds an observation.
 struct ExploreView: View {
+    /// The view switcher's options, in its order.
     private enum Mode: String, CaseIterable {
+        case grid = "Grid"
         case list = "List"
         case map = "Map"
-        case grid = "Grid"
 
         var systemImage: String {
             switch self {
+            case .grid: "square.grid.2x2"
             case .list: "list.bullet"
             case .map: "map"
-            case .grid: "square.grid.2x2"
             }
         }
     }
 
     @Environment(Core.self) private var core
-    @State private var mode = Mode.list
+    @State private var mode = Mode.grid
     @State private var showFilters = false
     @State private var showQueue = false
     @State private var showAccount = false
