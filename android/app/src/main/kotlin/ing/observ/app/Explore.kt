@@ -1,6 +1,7 @@
 package ing.observ.app
 
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
@@ -61,14 +61,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.FloatingActionButtonMenu
+import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.HorizontalFloatingToolbar
@@ -90,6 +88,8 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleFloatingActionButton
+import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.ElevatedButton
@@ -103,6 +103,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,6 +115,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -259,14 +261,14 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
             checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         )
         // "Yours" floats beside the view switch rather than inside it, since
-        // it filters what's shown instead of choosing how to show it. The add
-        // button sits at the far end of the same row, rather than in the
-        // toolbar's own FAB slot, which centers them as a pair; sharing the
-        // row keeps a wide "Yours" from running under it.
+        // it filters what's shown instead of choosing how to show it. The row
+        // reserves the add button's space at its end, where the FAB menu below
+        // anchors to the same corner; the reservation keeps a wide "Yours"
+        // from running under it.
         Row(
             Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
+                .padding(horizontal = 16.dp).padding(end = 64.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -310,46 +312,65 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                     elevation = floating,
                 )
             }
-            Spacer(Modifier.weight(1f))
-            Box {
-                // A plain FAB: the toolbar's own FAB variant expects the
-                // toolbar's FAB slot to size it, and fills the screen without one.
-                FloatingActionButton(
-                    onClick = { showAddMenu = true },
-                    modifier = Modifier.size(barHeight),
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = floating),
+        }
+        // The add button and its choices, as a FAB menu per the design
+        // system: the FAB morphs into the menu's close button and the items
+        // unfold from it over the content, instead of a dropdown. The menu
+        // pads itself 16 dp around the button, so anchored to the bottom end
+        // corner the button sits right where the row reserved for it.
+        BackHandler(showAddMenu) { showAddMenu = false }
+        FloatingActionButtonMenu(
+            expanded = showAddMenu,
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.navigationBars),
+            button = {
+                ToggleFloatingActionButton(
+                    checked = showAddMenu,
+                    onCheckedChange = { showAddMenu = it },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Add observation"
+                        stateDescription = if (showAddMenu) "Expanded" else "Collapsed"
+                    },
                 ) {
-                    Icon(Icons.Filled.Add, "Add observation")
-                }
-                DropdownMenu(showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Take photo") },
-                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
-                        onClick = {
-                            showAddMenu = false
-                            sources.takePhoto()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Choose photos") },
-                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
-                        onClick = {
-                            showAddMenu = false
-                            sources.choosePhotos()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("No photo") },
-                        leadingIcon = { Icon(Icons.Filled.Edit, null) },
-                        onClick = {
-                            showAddMenu = false
-                            navigation.openDraft(
-                                core.newDraft(emptyList(), useDeviceLocation = true),
-                            )
-                        },
+                    val imageVector by remember {
+                        derivedStateOf {
+                            if (checkedProgress > 0.5f) Icons.Filled.Close else Icons.Filled.Add
+                        }
+                    }
+                    Icon(
+                        painter = rememberVectorPainter(imageVector),
+                        contentDescription = null,
+                        modifier = Modifier.animateIcon(checkedProgress = { checkedProgress }),
                     )
                 }
-            }
+            },
+        ) {
+            FloatingActionButtonMenuItem(
+                onClick = {
+                    showAddMenu = false
+                    sources.takePhoto()
+                },
+                icon = { Icon(Icons.Filled.PhotoCamera, null) },
+                text = { Text("Take photo") },
+            )
+            FloatingActionButtonMenuItem(
+                onClick = {
+                    showAddMenu = false
+                    sources.choosePhotos()
+                },
+                icon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                text = { Text("Choose photos") },
+            )
+            FloatingActionButtonMenuItem(
+                onClick = {
+                    showAddMenu = false
+                    navigation.openDraft(
+                        core.newDraft(emptyList(), useDeviceLocation = true),
+                    )
+                },
+                icon = { Icon(Icons.Filled.Edit, null) },
+                text = { Text("No photo") },
+            )
         }
     }
     if (showFilters) FiltersSheet(core) { showFilters = false }
