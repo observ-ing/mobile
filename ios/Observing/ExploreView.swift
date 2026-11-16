@@ -252,7 +252,7 @@ struct ExploreView: View {
     }
 
     private var grid: some View {
-        ExploreGrid { notices }
+        ExploreGrid(onOpen: { selected = $0 }) { notices }
             .overlay { emptyState }
     }
 
