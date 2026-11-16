@@ -62,7 +62,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -153,11 +152,19 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
         // moved. A pinch scales around the fingers.
         var scale by remember { mutableFloatStateOf(1f) }
         var shift by remember { mutableStateOf(Offset.Zero) }
-        // Where each card on screen is in the grid, unscaled. Kept outside
-        // Compose state, since it changes on every scroll and is only read
-        // when a pinch ends.
-        val cards = remember { HashMap<String, Rect>() }
+        // Each card's coordinates, which stay the same object as it moves,
+        // so where it is in the grid can be read when it's needed: when a
+        // pinch ends, and as a moving card is drawn. Kept outside Compose
+        // state, since they're only read then.
+        val cards = remember { HashMap<String, LayoutCoordinates>() }
         val gridCoordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        // Where a card is in the grid, unscaled, if it's laid out.
+        fun cardRect(key: String): Rect? {
+            val parent = gridCoordinates[0] ?: return null
+            val card = cards[key] ?: return null
+            if (!parent.isAttached || !card.isAttached) return null
+            return parent.localBoundingBoxOf(card)
+        }
         // Where the cards were on screen when a pinch changed the size, and
         // how far each has moved from there to its new place: 0 is still
         // where it was, 1 is in its new place.
@@ -173,7 +180,7 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
         }
         LaunchedEffect(size) {
             val from = morph ?: return@LaunchedEffect
-            val card = awaitResized(cards, from)
+            val card = awaitResized(::cardRect, from)
             if (card != null) {
                 // Bring the card that was under the fingers to the middle of
                 // the screen. The cards stay drawn where they were meanwhile.
@@ -181,16 +188,15 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
                 withFrameNanos {}
             }
             // Then move every card to its new place.
-            animate(0f, 1f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f)) { p, _ ->
-                progress = p
-            }
+            val settle = spring<Float>(dampingRatio = 0.85f, stiffness = 300f)
+            animate(0f, 1f, animationSpec = settle) { p, _ -> progress = p }
             morph = null
             progress = 1f
         }
         val pinch = Modifier.pointerInput(size) {
             awaitEachGesture {
                 // Read each time, so turning animations off takes effect at once.
-                val animate = Settings.Global.getFloat(
+                val animations = Settings.Global.getFloat(
                     context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
                 ) != 0f
                 // The Initial pass sees the fingers before the grid does, so a
@@ -211,7 +217,7 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
                             if (smaller == null) 0.95f else 0.6f,
                             if (bigger == null) 1.05f else 1.8f,
                         )
-                        if (animate) {
+                        if (animations) {
                             scale = zoom
                             shift = origin * (1 - zoom)
                         }
@@ -238,17 +244,25 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
                 }
                 // The fingers' point in the grid's own, unscaled space.
                 val point = (origin - shift) / scale
-                val under = cards.entries.firstOrNull { it.value.contains(point) }
-                if (animate && under != null) {
-                    // Every card on screen, where the pinch left it.
-                    morph = Morph(
-                        from = cards.mapValues { (_, r) -> Rect(r.topLeft * scale + shift, r.size * scale) },
-                        key = under.key,
-                        width = under.value.width,
-                    )
-                    progress = 0f
+                val rects = cards.keys.mapNotNull { key ->
+                    cardRect(key)?.let { key to it }
+                }.toMap()
+                val under = rects.entries.firstOrNull { it.value.contains(point) }
+                if (under != null) {
+                    // Keep the card that was under the fingers in view.
                     grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == under.key }?.let {
                         grid.requestScrollToItem(it.index)
+                    }
+                    if (animations) {
+                        // Every card on screen, where the pinch left it.
+                        morph = Morph(
+                            from = rects.mapValues { (_, r) ->
+                                Rect(r.topLeft * scale + shift, r.size * scale)
+                            },
+                            key = under.key,
+                            width = under.value.width,
+                        )
+                        progress = 0f
                     }
                 }
                 scale = 1f
@@ -294,24 +308,16 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
                     translationX = shift.x
                     translationY = shift.y
                     transformOrigin = TransformOrigin(0f, 0f)
-                }.onGloballyPositioned { gridCoordinates[0] = it },
+                }.onPlaced { gridCoordinates[0] = it },
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) { ExploreNotices(core) }
                 items(view.explore, key = { it.uri }) { occurrence ->
                     val key = occurrence.uri
                     DisposableEffect(key) { onDispose { cards.remove(key) } }
-                    // The card's own coordinates, which stay the same object
-                    // as it moves, so its position can be read as it's drawn.
-                    val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
                     Box(
-                        // Measured before the morph's layer, so its drawing
+                        // Placed before the morph's layer, so its drawing
                         // offset doesn't count as where the card is.
-                        Modifier.onPlaced { placed[0] = it }.onGloballyPositioned { card ->
-                            val parent = gridCoordinates[0]
-                            if (parent != null && parent.isAttached && card.isAttached) {
-                                cards[key] = parent.localBoundingBoxOf(card)
-                            }
-                        }.graphicsLayer {
+                        Modifier.onPlaced { cards[key] = it }.graphicsLayer {
                             val m = morph ?: return@graphicsLayer
                             val p = progress
                             // Read so every layout, including the new size's
@@ -320,15 +326,7 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
                             // the cards start to move.
                             grid.layoutInfo
                             val from = m.from[key]
-                            val parent = gridCoordinates[0]
-                            val self = placed[0]
-                            val to = if (parent != null && self != null &&
-                                parent.isAttached && self.isAttached
-                            ) {
-                                parent.localBoundingBoxOf(self)
-                            } else {
-                                cards[key]
-                            }
+                            val to = cardRect(key)
                             if (from == null || to == null || to.width <= 0f) {
                                 // Not on screen before: fade in.
                                 alpha = p
@@ -342,7 +340,9 @@ fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: Paddi
                             transformOrigin = TransformOrigin(0f, 0f)
                         },
                     ) {
-                        OccurrenceCard(occurrence, size) { navigation.openOccurrence(occurrence.uri) }
+                        OccurrenceCard(occurrence, size) {
+                            navigation.openOccurrence(occurrence.uri)
+                        }
                     }
                 }
                 if (view.canLoadMore) {
@@ -385,10 +385,10 @@ private class Morph(val from: Map<String, Rect>, val key: String, val width: Flo
  * Where the card that was under the fingers is once the new size has laid it
  * out, or null if it doesn't show up within a few frames.
  */
-private suspend fun awaitResized(cards: Map<String, Rect>, morph: Morph): Rect? {
+private suspend fun awaitResized(cardRect: (String) -> Rect?, morph: Morph): Rect? {
     repeat(10) {
         withFrameNanos {}
-        val card = cards[morph.key]
+        val card = cardRect(morph.key)
         if (card != null && abs(card.width - morph.width) > 0.5f) return card
     }
     return null
@@ -445,7 +445,10 @@ private fun OccurrenceCard(occurrence: OccurrenceView, size: GridSize, onClick: 
                 },
             )
             if (size != GridSize.SMALL) {
-                PhotoCount(photos, Modifier.align(Alignment.TopEnd).padding(if (isCard) 8.dp else 6.dp))
+                PhotoCount(
+                    photos,
+                    Modifier.align(Alignment.TopEnd).padding(if (isCard) 8.dp else 6.dp),
+                )
             }
         }
         if (size == GridSize.MEDIUM) {
