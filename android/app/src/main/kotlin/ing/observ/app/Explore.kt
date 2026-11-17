@@ -139,6 +139,7 @@ import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import ing.observ.app.types.Bbox
 import ing.observ.app.types.Event
+import ing.observ.app.types.ExploreMode
 import ing.observ.app.types.Filters
 import ing.observ.app.types.OccurrenceView
 import java.time.Instant
@@ -151,8 +152,6 @@ import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 
-private enum class ExploreMode { GRID, LIST, MAP }
-
 /**
  * The app's root screen. Buttons float over the list or map: the upload
  * queue, filters and account along the top, and a floating toolbar with the
@@ -161,7 +160,6 @@ private enum class ExploreMode { GRID, LIST, MAP }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(core: Core, navigation: NavHostController) {
-    var mode by rememberSaveable { mutableStateOf(ExploreMode.GRID) }
     var showFilters by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
@@ -184,7 +182,7 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     // No Scaffold here, so the theme's background is set directly; without
     // it the window's default white shows wherever the list doesn't draw.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        when (mode) {
+        when (view.exploreMode) {
             ExploreMode.GRID -> ExploreGrid(core, navigation, contentPadding)
             ExploreMode.LIST -> ExploreList(core, navigation, contentPadding)
             ExploreMode.MAP -> ExploreMap(core, navigation, contentPadding)
@@ -302,24 +300,24 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                 expandedShadowElevation = floating,
             ) {
                 ViewToggle(
-                    selected = mode == ExploreMode.GRID,
-                    onSelect = { mode = ExploreMode.GRID },
+                    selected = view.exploreMode == ExploreMode.GRID,
+                    onSelect = { core.update(Event.SetExploreMode(ExploreMode.GRID)) },
                     filled = Icons.Filled.GridView,
                     outlined = Icons.Outlined.GridView,
                     label = "Grid",
                     colors = viewColors,
                 )
                 ViewToggle(
-                    selected = mode == ExploreMode.LIST,
-                    onSelect = { mode = ExploreMode.LIST },
+                    selected = view.exploreMode == ExploreMode.LIST,
+                    onSelect = { core.update(Event.SetExploreMode(ExploreMode.LIST)) },
                     filled = Icons.AutoMirrored.Filled.ViewList,
                     outlined = Icons.AutoMirrored.Outlined.ViewList,
                     label = "List",
                     colors = viewColors,
                 )
                 ViewToggle(
-                    selected = mode == ExploreMode.MAP,
-                    onSelect = { mode = ExploreMode.MAP },
+                    selected = view.exploreMode == ExploreMode.MAP,
+                    onSelect = { core.update(Event.SetExploreMode(ExploreMode.MAP)) },
                     filled = Icons.Filled.Map,
                     outlined = Icons.Outlined.Map,
                     label = "Map",

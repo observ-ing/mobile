@@ -134,6 +134,16 @@ pub enum GridSize {
     ExtraLarge,
 }
 
+/// How Explore shows its results. Kept per device, like the grid size.
+#[derive(Facet, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub enum ExploreMode {
+    #[default]
+    Grid,
+    List,
+    Map,
+}
+
 #[derive(Facet, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Bbox {
     pub min_lat: f64,

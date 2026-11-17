@@ -1,0 +1,40 @@
+# Explore's view and "Yours" are still chosen after the app is closed and
+# opened again.
+appId: ing.observ.app
+name: Explore's view and "Yours" survive a relaunch
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [
+          {"rkey": "mine", "scientificName": "Quercus agrifolia"},
+          {"rkey": "theirs", "mine": false, "scientificName": "Sciurus griseus"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: List
+- tapOn: Show
+- tapOn: Yours
+- assertVisible: .*Coast Live Oak.*
+- assertNotVisible: .*Western Gray Squirrel.*
+- stopApp
+- launchApp:
+    arguments:
+      observingUrl: http://127.0.0.1:8787
+      observingToken: fake-token
+# iOS marks the segment selected; Android checks the toggle around the icon.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible:
+          text: List
+          selected: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          checked: true
+          containsChild: List
+- assertVisible: .*Coast Live Oak.*
+- assertNotVisible: .*Western Gray Squirrel.*

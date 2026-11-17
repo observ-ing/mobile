@@ -16,12 +16,18 @@ use crate::{
     capabilities::{
         FileOperation, FileResult, Fix, LocationOperation, current_location, file_request,
     },
-    model::{Bbox, Draft, DraftStatus, Filters, GridSize, NewPhoto, RemoteImage, TaxonPick, User},
+    model::{
+        Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, RemoteImage, TaxonPick,
+        User,
+    },
 };
 
 pub const DRAFTS_KEY: &str = "drafts";
 pub const EXPLORE_CACHE_KEY: &str = "explore_cache";
 pub const GRID_SIZE_KEY: &str = "grid_size";
+pub const EXPLORE_MODE_KEY: &str = "explore_mode";
+/// Whether "Yours" is on. The other filters are not kept between launches.
+pub const YOURS_KEY: &str = "yours";
 /// How many explore results are saved for viewing offline.
 const CACHED_OCCURRENCES: usize = 200;
 
@@ -132,6 +138,7 @@ pub enum Event {
         query: String,
     },
     SetGridSize(GridSize),
+    SetExploreMode(ExploreMode),
 
     #[serde(skip)]
     #[facet(skip)]
@@ -142,6 +149,12 @@ pub enum Event {
     #[serde(skip)]
     #[facet(skip)]
     GridSizeLoaded(Option<Vec<u8>>),
+    #[serde(skip)]
+    #[facet(skip)]
+    ExploreModeLoaded(Option<Vec<u8>>),
+    #[serde(skip)]
+    #[facet(skip)]
+    YoursLoaded(Option<Vec<u8>>),
     #[serde(skip)]
     #[facet(skip)]
     GotUser(#[facet(opaque)] ApiResult<MeResponse>),
@@ -217,6 +230,7 @@ pub struct Model {
     pub taxon_query: String,
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
+    pub explore_mode: ExploreMode,
 }
 
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -272,6 +286,7 @@ pub struct ViewModel {
     pub mine: Vec<OccurrenceView>,
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
+    pub explore_mode: ExploreMode,
 }
 
 #[derive(Default)]
@@ -361,9 +376,14 @@ impl Model {
         self.sent_edits.clear();
         if self.filters.mine {
             self.filters.mine = false;
-            return self.reload_explore();
+            return Command::all([self.persist_yours(), self.reload_explore()]);
         }
         Command::done()
+    }
+
+    fn persist_yours(&self) -> Command<Effect, Event> {
+        let bytes = serde_json::to_vec(&self.filters.mine).unwrap_or_default();
+        KeyValue::set(YOURS_KEY, bytes).then_send(|_| Event::Stored)
     }
 
     /// Show each sent edit in place of the server's copies until `fetched`,
@@ -555,6 +575,9 @@ impl App for Observing {
                         .then_send(|r| Event::ExploreCacheLoaded(r.ok().flatten())),
                     KeyValue::get(GRID_SIZE_KEY)
                         .then_send(|r| Event::GridSizeLoaded(r.ok().flatten())),
+                    KeyValue::get(EXPLORE_MODE_KEY)
+                        .then_send(|r| Event::ExploreModeLoaded(r.ok().flatten())),
+                    KeyValue::get(YOURS_KEY).then_send(|r| Event::YoursLoaded(r.ok().flatten())),
                     model.reload_explore(),
                 ];
                 if online && model.token.is_some() {
@@ -848,8 +871,14 @@ impl App for Observing {
             Event::GotUser(Err(_)) => Command::done(),
 
             Event::SetFilters(filters) => {
+                let yours_changed = filters.mine != model.filters.mine;
                 model.filters = filters;
-                model.reload_explore()
+                let save = if yours_changed {
+                    model.persist_yours()
+                } else {
+                    Command::done()
+                };
+                Command::all([save, model.reload_explore()])
             }
             Event::SearchArea(area) => {
                 model.area = area;
@@ -911,9 +940,9 @@ impl App for Observing {
                 model.show_sent_edits(&fetched);
                 model.explore_loaded = true;
                 model.explore_from_cache = false;
-                // Filters aren't saved, so results limited to one user would
-                // come back offline as everyone's, possibly under another
-                // account.
+                // The cache is shown whatever the filters are, so results
+                // limited to one user would come back offline as everyone's,
+                // possibly under another account.
                 if model.observer().is_some() {
                     return render();
                 }
@@ -939,7 +968,8 @@ impl App for Observing {
                 else {
                     return Command::done();
                 };
-                if model.explore_loaded {
+                // The cache holds everyone's results, not just the user's.
+                if model.explore_loaded || model.filters.mine {
                     return Command::done();
                 }
                 model.explore = saved.occurrences;
@@ -1011,6 +1041,41 @@ impl App for Observing {
                 model.grid_size = size;
                 render()
             }
+            Event::SetExploreMode(mode) => {
+                model.explore_mode = mode;
+                let save = KeyValue::set(
+                    EXPLORE_MODE_KEY,
+                    serde_json::to_vec(&mode).unwrap_or_default(),
+                )
+                .then_send(|_| Event::Stored);
+                Command::all([save, render()])
+            }
+            Event::ExploreModeLoaded(bytes) => {
+                let Some(mode) = bytes.and_then(|b| serde_json::from_slice(&b).ok()) else {
+                    return Command::done();
+                };
+                model.explore_mode = mode;
+                render()
+            }
+            Event::YoursLoaded(bytes) => {
+                let Some(true) = bytes.and_then(|b| serde_json::from_slice(&b).ok()) else {
+                    return Command::done();
+                };
+                // Signed out since it was saved, or already turned on.
+                if model.token.is_none() || model.filters.mine {
+                    return Command::done();
+                }
+                model.filters.mine = true;
+                if model.explore_from_cache {
+                    model.explore.clear();
+                    model.explore_from_cache = false;
+                }
+                // Before the user is known, loading them reloads explore.
+                if model.user.is_some() {
+                    return model.reload_explore();
+                }
+                render()
+            }
             Event::Stored => Command::done(),
         }
     }
@@ -1057,6 +1122,7 @@ impl App for Observing {
             filters: model.filters.clone(),
             area: model.area,
             grid_size: model.grid_size,
+            explore_mode: model.explore_mode,
             mine: model
                 .mine
                 .iter()

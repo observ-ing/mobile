@@ -6,23 +6,7 @@ import SwiftUI
 /// account; the bottom toolbar switches views, picks whose observations to
 /// show and adds an observation.
 struct ExploreView: View {
-    /// The view switcher's options, in its order.
-    private enum Mode: String, CaseIterable {
-        case grid = "Grid"
-        case list = "List"
-        case map = "Map"
-
-        var systemImage: String {
-            switch self {
-            case .grid: "square.grid.2x2"
-            case .list: "list.bullet"
-            case .map: "map"
-            }
-        }
-    }
-
     @Environment(Core.self) private var core
-    @State private var mode = Mode.grid
     @State private var showFilters = false
     @State private var showQueue = false
     @State private var showAccount = false
@@ -41,6 +25,13 @@ struct ExploreView: View {
         return filters.taxon != nil || filters.startDate != nil || filters.endDate != nil
     }
 
+    private var mode: Binding<ExploreMode> {
+        Binding(
+            get: { core.view.exploreMode },
+            set: { core.update(.setExploreMode($0)) }
+        )
+    }
+
     private var mine: Binding<Bool> {
         Binding(
             get: { core.view.filters.mine },
@@ -55,7 +46,7 @@ struct ExploreView: View {
     var body: some View {
         NavigationStack {
             Group {
-                switch mode {
+                switch core.view.exploreMode {
                 case .list: list
                 case .map: map
                 case .grid: grid
@@ -148,9 +139,9 @@ struct ExploreView: View {
             showAccount = true
         }
         ToolbarItem(placement: .bottomBar) {
-            Picker("View", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) {
-                    Label($0.rawValue, systemImage: $0.systemImage)
+            Picker("View", selection: mode) {
+                ForEach(ExploreMode.switcherOrder, id: \.self) {
+                    Label($0.title, systemImage: $0.systemImage)
                 }
             }
             .pickerStyle(.segmented)
@@ -637,6 +628,27 @@ struct OccurrenceDetail: View {
         .padding(.horizontal, -max(0, listWidth - headerWidth) / 2)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
             headerWidth = $0
+        }
+    }
+}
+
+private extension ExploreMode {
+    /// The view switcher's options, in its order.
+    static let switcherOrder: [ExploreMode] = [.grid, .list, .map]
+
+    var title: String {
+        switch self {
+        case .grid: "Grid"
+        case .list: "List"
+        case .map: "Map"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .grid: "square.grid.2x2"
+        case .list: "list.bullet"
+        case .map: "map"
         }
     }
 }

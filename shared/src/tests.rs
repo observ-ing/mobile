@@ -6,9 +6,10 @@ use crux_kv::{KeyValueOperation, KeyValueResponse, KeyValueResult, value::Value}
 use serde_json::{Value as Json, json};
 
 use crate::{
-    DRAFTS_KEY, EXPLORE_CACHE_KEY, Effect, Event, GRID_SIZE_KEY, Model, Observing, ViewModel,
+    DRAFTS_KEY, EXPLORE_CACHE_KEY, EXPLORE_MODE_KEY, Effect, Event, GRID_SIZE_KEY, Model,
+    Observing, ViewModel, YOURS_KEY,
     capabilities::{FileOperation, FileResult, Fix, LocationResult},
-    model::{Bbox, DraftStatus, Filters, GridSize, NewPhoto, TaxonPick},
+    model::{Bbox, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, TaxonPick},
 };
 
 /// Runs the app the way a shell would: collects the effects each update asks
@@ -789,6 +790,98 @@ fn the_grid_size_is_saved_and_restored_at_launch() {
     let mut relaunched = started(None, false);
     relaunched.answer_read(GRID_SIZE_KEY, saved);
     assert_eq!(relaunched.view().grid_size, GridSize::ExtraLarge);
+}
+
+#[test]
+fn the_explore_mode_is_saved_and_restored_at_launch() {
+    let mut shell = started(None, false);
+    shell.answer_storage();
+    assert_eq!(shell.view().explore_mode, ExploreMode::Grid);
+
+    shell.send(Event::SetExploreMode(ExploreMode::Map));
+    assert_eq!(shell.view().explore_mode, ExploreMode::Map);
+    let writes = shell.answer_storage();
+    let (key, saved) = writes.last().unwrap();
+    assert_eq!(key, EXPLORE_MODE_KEY);
+
+    let mut relaunched = started(None, false);
+    relaunched.answer_read(EXPLORE_MODE_KEY, saved);
+    assert_eq!(relaunched.view().explore_mode, ExploreMode::Map);
+}
+
+#[test]
+fn yours_is_saved_and_restored_at_launch() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    let writes = shell.answer_storage();
+    let (_, saved) = writes.iter().find(|(key, _)| key == YOURS_KEY).unwrap();
+
+    let mut relaunched = started(Some("tok"), true);
+    relaunched.answer_read(YOURS_KEY, saved);
+    assert!(relaunched.view().filters.mine);
+    relaunched.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:me", "handle": "me.test"}}),
+    );
+    assert!(
+        relaunched
+            .http_urls()
+            .iter()
+            .any(|u| u.contains("/api/feeds/explore") && u.contains("observer=did%3Aplc%3Ame")),
+        "{:?}",
+        relaunched.http_urls()
+    );
+}
+
+#[test]
+fn yours_restored_after_the_user_loads_reloads_explore() {
+    let mut shell = started(Some("tok"), true);
+    shell.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:me", "handle": "me.test"}}),
+    );
+    shell.answer_read(YOURS_KEY, &json!(true));
+    assert!(
+        shell
+            .http_urls()
+            .iter()
+            .any(|u| u.contains("/api/feeds/explore") && u.contains("observer=did%3Aplc%3Ame")),
+        "{:?}",
+        shell.http_urls()
+    );
+}
+
+#[test]
+fn signing_out_saves_yours_as_off() {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(Filters {
+        mine: true,
+        ..Filters::default()
+    }));
+    shell.answer_storage();
+    shell.send(Event::SignedOut);
+    let writes = shell.answer_storage();
+    let (_, saved) = writes.iter().find(|(key, _)| key == YOURS_KEY).unwrap();
+    assert_eq!(saved, &json!(false));
+}
+
+#[test]
+fn yours_restored_offline_does_not_show_the_saved_results_for_everyone() {
+    let cache = json!({"occurrences": [occurrence("at://a/1", "Quercus agrifolia", None)]});
+
+    let mut yours_first = started(Some("tok"), false);
+    yours_first.answer_read(YOURS_KEY, &json!(true));
+    yours_first.answer_read(EXPLORE_CACHE_KEY, &cache);
+    assert!(yours_first.view().explore.is_empty());
+
+    let mut cache_first = started(Some("tok"), false);
+    cache_first.answer_read(EXPLORE_CACHE_KEY, &cache);
+    cache_first.answer_read(YOURS_KEY, &json!(true));
+    assert!(cache_first.view().explore.is_empty());
+    assert!(!cache_first.view().explore_from_cache);
 }
 
 #[test]
