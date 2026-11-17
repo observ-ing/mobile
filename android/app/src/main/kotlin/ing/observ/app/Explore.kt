@@ -705,6 +705,7 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
             )
             for (result in core.view.taxonResults.filter { it.scientificName != taxon }.take(5)) {
                 ListItem(
+                    leadingContent = { TaxonThumbnail(result) },
                     headlineContent = { Text(result.commonName ?: result.scientificName) },
                     supportingContent = { Text("${result.scientificName} · ${result.rank}") },
                     modifier = Modifier.clickable { taxon = result.scientificName },

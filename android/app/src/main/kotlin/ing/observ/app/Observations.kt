@@ -3,6 +3,7 @@ package ing.observ.app
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -59,7 +61,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -67,10 +71,12 @@ import androidx.navigation.NavHostController
 import androidx.photopicker.activity.PickMultipleVisualMedia
 import androidx.photopicker.activity.PickVisualMedia
 import androidx.photopicker.activity.PickVisualMediaRequest
+import coil3.compose.AsyncImage
 import ing.observ.app.types.DraftStatus
 import ing.observ.app.types.DraftView
 import ing.observ.app.types.Event
 import ing.observ.app.types.NewPhoto
+import ing.observ.app.types.TaxonPick
 import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -473,6 +479,7 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
             // so use the data class's string form, which covers every field.
             items(core.view.taxonResults, key = { it.toString() }) { taxon ->
                 ListItem(
+                    leadingContent = { TaxonThumbnail(taxon) },
                     headlineContent = { Text(taxon.commonName ?: taxon.scientificName) },
                     supportingContent = {
                         Text(
@@ -496,6 +503,29 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
                     },
                 )
             }
+        }
+    }
+}
+
+/**
+ * A taxon's photo from the search, cropped square. The square stays tinted
+ * while it loads or when there is no photo, so the names in a list line up.
+ */
+@Composable
+fun TaxonThumbnail(taxon: TaxonPick) {
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        Modifier.size(40.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+    ) {
+        taxon.photoUrl?.let {
+            AsyncImage(
+                model = it,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

@@ -517,11 +517,23 @@ struct TaxonLabel: View {
     let taxon: TaxonPick
 
     var body: some View {
-        VStack(alignment: .leading) {
-            Text(taxon.commonName ?? taxon.scientificName)
-            Text(taxon.commonName == nil ? taxon.rank : "\(taxon.scientificName) · \(taxon.rank)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            // The square stays tinted while the photo loads or when there is
+            // none, so the names in a list line up.
+            AsyncImage(url: taxon.photoUrl.flatMap(URL.init(string:))) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Color(.secondarySystemFill)
+            }
+            .frame(width: 40, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            VStack(alignment: .leading) {
+                Text(taxon.commonName ?? taxon.scientificName)
+                Text(taxon.commonName == nil
+                     ? taxon.rank : "\(taxon.scientificName) · \(taxon.rank)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

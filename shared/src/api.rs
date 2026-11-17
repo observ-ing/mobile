@@ -174,6 +174,7 @@ impl Occurrence {
                 rank: t.rank.clone().unwrap_or_default(),
                 kingdom: t.kingdom.clone(),
                 taxon_id: t.taxon_id.clone(),
+                photo_url: None,
             }),
             status: crate::model::DraftStatus::Editing,
             passthrough: crate::model::Passthrough {

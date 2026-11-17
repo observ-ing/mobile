@@ -400,6 +400,7 @@ fn a_draft_submitted_offline_waits_then_uploads_when_back_online() {
             rank: "species".into(),
             kingdom: Some("Plantae".into()),
             taxon_id: Some("https://www.gbif.org/species/1".into()),
+            photo_url: None,
         }),
     });
     shell.send(Event::SubmitDraft { id: "d1".into() });
@@ -931,6 +932,42 @@ fn taxon_search_ignores_short_queries_and_stale_answers() {
 }
 
 #[test]
+fn taxon_search_results_carry_photos() {
+    let mut shell = signed_in();
+    shell.send(Event::SearchTaxa {
+        query: "quercus".into(),
+    });
+    shell.answer_json(
+        "q=quercus",
+        json!({"results": [
+            {"scientificName": "Quercus", "rank": "genus", "photoUrl": "https://img/q.jpg"},
+            {"scientificName": "Quercus agrifolia", "rank": "species", "photoUrl": null},
+            // Wikidata's Commons links are http, which neither platform
+            // will load; Commons serves them over https too.
+            {
+                "scientificName": "Quercus berberidifolia",
+                "rank": "species",
+                "photoUrl": "http://commons.wikimedia.org/wiki/Special:FilePath/Oak.JPG?width=100",
+            },
+        ]}),
+    );
+    let photos: Vec<_> = shell
+        .view()
+        .taxon_results
+        .iter()
+        .map(|t| t.photo_url.clone())
+        .collect();
+    assert_eq!(
+        photos,
+        vec![
+            Some("https://img/q.jpg".into()),
+            None,
+            Some("https://commons.wikimedia.org/wiki/Special:FilePath/Oak.JPG?width=100".into()),
+        ]
+    );
+}
+
+#[test]
 fn taxon_search_drops_repeated_results() {
     // Different taxa can share a scientific name; repeated records cannot be
     // told apart by the shells, which key their lists by the record.
@@ -1067,6 +1104,7 @@ fn live_oak() -> TaxonPick {
         rank: "species".into(),
         kingdom: Some("Plantae".into()),
         taxon_id: Some("https://www.gbif.org/species/1".into()),
+        photo_url: None,
     }
 }
 

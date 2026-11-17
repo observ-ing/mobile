@@ -27,6 +27,9 @@ pub struct TaxonPick {
     pub kingdom: Option<String>,
     #[serde(default)]
     pub taxon_id: Option<String>,
+    /// A representative photo of the taxon, from the search.
+    #[serde(default)]
+    pub photo_url: Option<String>,
 }
 
 /// A photo the shell has saved into its own storage, with whatever metadata

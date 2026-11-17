@@ -982,7 +982,15 @@ impl App for Observing {
                 // go. Distinct taxa that share a scientific name stay.
                 let results = result.map(|r| r.results).unwrap_or_default();
                 model.taxon_results = Vec::with_capacity(results.len());
-                for taxon in results {
+                for mut taxon in results {
+                    // Photos from Wikidata link to Commons over http, which
+                    // neither platform will load; Commons serves https too.
+                    taxon.photo_url = taxon.photo_url.map(|url| {
+                        match url.strip_prefix("http://commons.wikimedia.org/") {
+                            Some(path) => format!("https://commons.wikimedia.org/{path}"),
+                            None => url,
+                        }
+                    });
                     if !model.taxon_results.contains(&taxon) {
                         model.taxon_results.push(taxon);
                     }
