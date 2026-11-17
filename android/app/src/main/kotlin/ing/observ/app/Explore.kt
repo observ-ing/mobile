@@ -9,9 +9,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,6 +60,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
@@ -121,6 +125,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -783,20 +788,32 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
         },
     ) { padding ->
         occurrence ?: return@Scaffold
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+        Column(
+            Modifier.padding(padding).verticalScroll(rememberScrollState())
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (occurrence.imageUrls.isNotEmpty()) {
                 val urls = occurrence.imageUrls
                 val pager = rememberPagerState { urls.size }
                 var viewing by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
-                HorizontalPager(pager, Modifier.fillMaxWidth().height(320.dp)) { page ->
-                    AsyncImage(
-                        urls[page], "Photo ${page + 1} of ${urls.size}",
-                        Modifier.fillMaxSize().clickable(onClickLabel = "View full screen") {
-                            viewing = true
-                        },
-                        contentScale = ContentScale.Fit,
-                    )
+                Box(Modifier.fillMaxWidth().height(320.dp)) {
+                    HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
+                        AsyncImage(
+                            urls[page], "Photo ${page + 1} of ${urls.size}",
+                            Modifier.fillMaxSize().clickable(onClickLabel = "View full screen") {
+                                viewing = true
+                            },
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    if (urls.size > 1) {
+                        PageIndicator(
+                            pager.currentPage, urls.size,
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                        )
+                    }
                 }
                 if (viewing) {
                     PhotoViewer(urls, pager.currentPage) { page ->
@@ -805,40 +822,104 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
                     }
                 }
             }
-            ListItem(
-                headlineContent = { Text(occurrence.title, style = MaterialTheme.typography.headlineSmall) },
-                supportingContent = {
-                    occurrence.scientificName?.takeIf { it != occurrence.title }
-                        ?.let { Text(it, fontStyle = FontStyle.Italic) }
-                },
-            )
-            ListItem(
-                overlineContent = { Text("Observer") },
-                headlineContent = { Text(occurrence.observer) },
-            )
-            Dates.display(occurrence.eventDate)?.let {
-                ListItem(overlineContent = { Text("Observed") }, headlineContent = { Text(it) })
+            DetailCard(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+                Column {
+                    Text(occurrence.title, style = MaterialTheme.typography.headlineSmall)
+                    occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontStyle = FontStyle.Italic,
+                        )
+                    }
+                }
+                Detail("Observer", occurrence.observer)
+                Dates.display(occurrence.eventDate)?.let { Detail("Observed", it) }
             }
             occurrence.remarks?.takeIf(String::isNotBlank)?.let {
-                ListItem(overlineContent = { Text("Notes") }, headlineContent = { Text(it) })
+                DetailCard(Modifier.padding(16.dp)) { Detail("Notes", it) }
             }
             val latitude = occurrence.latitude
             val longitude = occurrence.longitude
             if (latitude != null && longitude != null) {
-                ListItem(
-                    overlineContent = { Text("Location") },
-                    headlineContent = { Text("%.5f, %.5f".format(latitude, longitude)) },
-                )
-                MapLibreView(
-                    Modifier.fillMaxWidth().height(220.dp),
-                    onReady = { map ->
-                        val position = LatLng(latitude, longitude)
-                        map.uiSettings.setAllGesturesEnabled(false)
-                        map.moveCamera(CameraUpdateFactory.newLatLngZoom(position, 12.0))
-                        map.addMarker(MarkerOptions().position(position))
-                    },
-                )
+                DetailCard {
+                    MapLibreView(
+                        Modifier.fillMaxWidth().height(220.dp),
+                        onReady = { map ->
+                            val position = LatLng(latitude, longitude)
+                            map.uiSettings.setAllGesturesEnabled(false)
+                            map.moveCamera(CameraUpdateFactory.newLatLngZoom(position, 12.0))
+                            map.addMarker(MarkerOptions().position(position))
+                        },
+                    )
+                    Detail(
+                        "Location", "%.5f, %.5f".format(latitude, longitude),
+                        Modifier.padding(16.dp),
+                    )
+                }
             }
+        }
+    }
+}
+
+/**
+ * A group of an occurrence's details, inset from the screen's edges, raised
+ * above the screen so its content stands out: lighter than the background in
+ * both themes, since a shadow barely shows against a dark one. [padding]
+ * insets the content, which [arrangement] spaces apart.
+ */
+@Composable
+private fun DetailCard(
+    padding: Modifier = Modifier,
+    arrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    ElevatedCard(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (isSystemInDarkTheme()) {
+                colors.surfaceContainerHigh
+            } else {
+                colors.surfaceContainerLowest
+            },
+        ),
+    ) {
+        Column(padding, arrangement, content = content)
+    }
+}
+
+/** One of an occurrence's details, [value] under its [label]. */
+@Composable
+private fun Detail(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(
+            label,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Text(value, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** Dots for [count] pages, [current] filled, over a photo. */
+@Composable
+private fun PageIndicator(current: Int, count: Int, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.35f))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .clearAndSetSemantics {},
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        repeat(count) { page ->
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (page == current) 1f else 0.5f)),
+            )
         }
     }
 }
