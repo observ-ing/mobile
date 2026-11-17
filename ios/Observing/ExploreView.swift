@@ -533,6 +533,10 @@ struct OccurrenceDetail: View {
     /// The photo shown, here and full screen.
     @State private var photo = 0
     @State private var viewingPhotos = false
+    /// The widths of the list and of a section header in it, the difference
+    /// being the sections' margins.
+    @State private var listWidth: CGFloat = 0
+    @State private var headerWidth: CGFloat = 0
 
     /// The core's current copy, which changes when an edit is saved, else the
     /// one opened if it has since left both lists.
@@ -542,36 +546,6 @@ struct OccurrenceDetail: View {
 
     var body: some View {
         List {
-            if !shown.imageUrls.isEmpty {
-                TabView(selection: $photo) {
-                    ForEach(Array(shown.imageUrls.enumerated()), id: \.offset) { index, url in
-                        Button {
-                            viewingPhotos = true
-                        } label: {
-                            AsyncImage(url: URL(string: url)) { image in
-                                image.resizable().scaledToFit()
-                            } placeholder: {
-                                ProgressView()
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Photo \(index + 1) of \(shown.imageUrls.count)")
-                        .tag(index)
-                    }
-                }
-                .tabViewStyle(.page)
-                .frame(height: 320)
-                .listRowInsets(EdgeInsets())
-                // An edit can remove the photo shown.
-                .onChange(of: shown.imageUrls.count) { _, count in
-                    photo = min(photo, count - 1)
-                }
-                .fullScreenCover(isPresented: $viewingPhotos) {
-                    PhotoViewer(urls: shown.imageUrls, page: $photo)
-                }
-            }
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(shown.title).font(.title2).bold()
@@ -582,6 +556,12 @@ struct OccurrenceDetail: View {
                 LabeledContent("Observer", value: shown.observer)
                 if let date = Dates.display(shown.eventDate) {
                     LabeledContent("Observed", value: date)
+                }
+            } header: {
+                // A header rather than a row of its own, since a row clips
+                // to its section's inset, rounded shape.
+                if !shown.imageUrls.isEmpty {
+                    photos.padding(.bottom, 8)
                 }
             }
             if let remarks = shown.remarks, !remarks.isEmpty {
@@ -598,6 +578,14 @@ struct OccurrenceDetail: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+        // An edit can remove the photo shown.
+        .onChange(of: shown.imageUrls.count) { _, count in
+            photo = min(photo, count - 1)
+        }
+        .fullScreenCover(isPresented: $viewingPhotos) {
+            PhotoViewer(urls: shown.imageUrls, page: $photo)
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if shown.isMine {
@@ -609,5 +597,34 @@ struct OccurrenceDetail: View {
             }
         }
         .navigationDestination(item: $editing) { DraftEditor(id: $0.id) }
+    }
+
+    /// The photos a swipe apart, each opening full screen when tapped.
+    private var photos: some View {
+        TabView(selection: $photo) {
+            ForEach(Array(shown.imageUrls.enumerated()), id: \.offset) { index, url in
+                Button {
+                    viewingPhotos = true
+                } label: {
+                    AsyncImage(url: URL(string: url)) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: {
+                        ProgressView()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Photo \(index + 1) of \(shown.imageUrls.count)")
+                .tag(index)
+            }
+        }
+        .tabViewStyle(.page)
+        .frame(height: 320)
+        // Out to the screen's edges, past the inset sections' margins.
+        .padding(.horizontal, -max(0, listWidth - headerWidth) / 2)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            headerWidth = $0
+        }
     }
 }
