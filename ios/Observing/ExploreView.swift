@@ -530,6 +530,9 @@ struct OccurrenceDetail: View {
     @Environment(Core.self) private var core
     let occurrence: OccurrenceView
     @State private var editing: DraftRoute?
+    /// The photo shown, here and full screen.
+    @State private var photo = 0
+    @State private var viewingPhotos = false
 
     /// The core's current copy, which changes when an edit is saved, else the
     /// one opened if it has since left both lists.
@@ -540,18 +543,34 @@ struct OccurrenceDetail: View {
     var body: some View {
         List {
             if !shown.imageUrls.isEmpty {
-                TabView {
-                    ForEach(shown.imageUrls, id: \.self) { url in
-                        AsyncImage(url: URL(string: url)) { image in
-                            image.resizable().scaledToFit()
-                        } placeholder: {
-                            ProgressView()
+                TabView(selection: $photo) {
+                    ForEach(Array(shown.imageUrls.enumerated()), id: \.offset) { index, url in
+                        Button {
+                            viewingPhotos = true
+                        } label: {
+                            AsyncImage(url: URL(string: url)) { image in
+                                image.resizable().scaledToFit()
+                            } placeholder: {
+                                ProgressView()
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(.rect)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Photo \(index + 1) of \(shown.imageUrls.count)")
+                        .tag(index)
                     }
                 }
                 .tabViewStyle(.page)
                 .frame(height: 320)
                 .listRowInsets(EdgeInsets())
+                // An edit can remove the photo shown.
+                .onChange(of: shown.imageUrls.count) { _, count in
+                    photo = min(photo, count - 1)
+                }
+                .fullScreenCover(isPresented: $viewingPhotos) {
+                    PhotoViewer(urls: shown.imageUrls, page: $photo)
+                }
             }
             Section {
                 VStack(alignment: .leading, spacing: 4) {

@@ -267,3 +267,35 @@ async fn the_contract_rejects_a_response_missing_a_required_field() {
     assert!(error.contains("qualityIssues"), "{error}");
     assert!(error.contains("/occurrences/1"), "{error}");
 }
+
+#[tokio::test]
+async fn seeded_photos_are_served_and_an_edit_keeps_the_retained_ones() {
+    let app = router(Seed::sample());
+    let seed = json!({"occurrences": [{"rkey": "photos", "photos": 2}]});
+    send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    let explore = get(&app, "/api/feeds/explore").await;
+    Contract::bundled()
+        .check_response("get", "/api/feeds/explore", &explore)
+        .unwrap();
+    let list: shared::api::OccurrenceList = serde_json::from_value(explore).unwrap();
+    let images = &list.occurrences[0].images;
+    assert_eq!(images.len(), 2);
+
+    let path = images[0].url.trim_start_matches("http://localhost");
+    let response = app
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    assert_eq!(response.headers()["content-type"], "image/png");
+
+    let uri = &list.occurrences[0].uri;
+    let mut body = edit(uri, None);
+    body["retainedBlobCids"] = json!([images[1].cid()]);
+    let (status, _) = send(&app, Method::PUT, "/api/occurrences", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let explore = get(&app, "/api/feeds/explore").await;
+    let list: shared::api::OccurrenceList = serde_json::from_value(explore).unwrap();
+    assert_eq!(list.occurrences[0].images, vec![images[1].clone()]);
+}

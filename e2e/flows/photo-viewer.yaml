@@ -1,0 +1,29 @@
+# Tapping a photo on the detail screen opens it full screen, where the
+# others are a swipe away. Closing it, or swiping it down, returns to the
+# detail screen.
+appId: ing.observ.app
+name: A photo opens full screen from the detail screen
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10", "photos": 2}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- tapOn: Photo 1 of 2
+- assertVisible: Close
+- assertVisible: 1 of 2
+- swipe:
+    direction: LEFT
+- assertVisible: 2 of 2
+- tapOn: Close
+- assertVisible: Observer
+- tapOn: Photo 2 of 2
+- assertVisible: Close
+- swipe:
+    start: 50%,40%
+    end: 50%,85%
+    duration: 400
+- assertNotVisible: Close
+- assertVisible: Observer

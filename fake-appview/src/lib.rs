@@ -17,8 +17,9 @@
 //! - `POST /fake/index` indexes the writes being held.
 //! - `GET /fake/state` shows what is indexed and what is held.
 //!
-//! Photos sent with a write are accepted and dropped; occurrences have no
-//! images.
+//! Photos sent with a write are accepted and dropped. Occurrences have only
+//! the photos they were seeded with, all the same picture, served under
+//! `/media/blob`.
 
 pub mod contract;
 
@@ -121,11 +122,13 @@ struct Occurrence {
     uncertainty_meters: Option<i64>,
     remarks: Option<String>,
     created_at: String,
+    /// The blob CIDs of its photos.
+    images: Vec<String>,
 }
 
 impl Occurrence {
-    /// As the appview serves it.
-    fn to_json(&self) -> Value {
+    /// As the appview serves it, with photo URLs under `origin`.
+    fn to_json(&self, origin: &str) -> Value {
         let taxonomy = self.identification.as_ref().map(|i| {
             json!({
                 "scientificName": i.scientific_name,
@@ -135,7 +138,10 @@ impl Occurrence {
                 "kingdom": i.kingdom,
             })
         });
-        let mut issues = vec!["MISSING_MEDIA"];
+        let mut issues = vec![];
+        if self.images.is_empty() {
+            issues.push("MISSING_MEDIA");
+        }
         if self.identification.is_none() {
             issues.push("NO_CONSENSUS_ID");
         }
@@ -153,7 +159,11 @@ impl Occurrence {
                 "uncertaintyMeters": self.uncertainty_meters,
             },
             "occurrenceRemarks": self.remarks,
-            "images": [],
+            "images": self
+                .images
+                .iter()
+                .map(|cid| json!({"url": format!("{origin}/media/blob/{}/{cid}", self.observer)}))
+                .collect::<Vec<_>>(),
             "externalRecords": [],
             "createdAt": self.created_at,
             "likeCount": 0,
@@ -208,6 +218,9 @@ pub struct SeedOccurrence {
     pub longitude: f64,
     #[serde(default)]
     pub remarks: Option<String>,
+    /// How many photos it has.
+    #[serde(default)]
+    pub photos: u8,
 }
 
 fn yes() -> bool {
@@ -234,6 +247,7 @@ impl Seed {
             latitude: default_latitude(),
             longitude: default_longitude(),
             remarks: None,
+            photos: 0,
         };
         Self {
             occurrences: vec![
@@ -264,6 +278,7 @@ impl World {
         };
         for s in seed.occurrences {
             let observer = if s.mine { USER_DID } else { OTHER_DID };
+            let images = (0..s.photos).map(|_| world.next_cid()).collect();
             let occurrence = Occurrence {
                 uri: format!("at://{observer}/{COLLECTION}/{}", s.rkey),
                 cid: world.next_cid(),
@@ -282,6 +297,7 @@ impl World {
                 longitude: s.longitude,
                 uncertainty_meters: None,
                 remarks: s.remarks,
+                images,
             };
             world.indexed.push(occurrence);
         }
@@ -337,6 +353,7 @@ pub fn router(seed: Seed) -> Router {
         .route("/api/occurrences/bbox", get(bbox))
         .route("/api/taxa/search", get(taxa_search))
         .route("/api/occurrences", post(create).put(update))
+        .route("/media/blob/{did}/{cid}", get(photo))
         .route("/fake/reset", post(reset))
         .route("/fake/index", post(index))
         .route("/fake/state", get(state))
@@ -357,6 +374,15 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     let message = message.into();
     eprintln!("  {message}");
     (status, Json(json!({"error": message}))).into_response()
+}
+
+/// Where the app reached the fake, for the photo URLs it serves.
+fn origin(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    format!("http://{host}")
 }
 
 fn signed_in(headers: &HeaderMap) -> bool {
@@ -380,7 +406,12 @@ struct ExploreQuery {
     observer: Option<String>,
 }
 
-async fn explore(State(fake): Shared, Query(query): Query<ExploreQuery>) -> Json<Value> {
+async fn explore(
+    State(fake): Shared,
+    headers: HeaderMap,
+    Query(query): Query<ExploreQuery>,
+) -> Json<Value> {
+    let origin = origin(&headers);
     let world = fake.world.lock().unwrap();
     let taxon = query.taxon.as_deref().map(str::to_lowercase);
     let occurrences: Vec<Value> = world
@@ -406,7 +437,7 @@ async fn explore(State(fake): Shared, Query(query): Query<ExploreQuery>) -> Json
                         && query.end_date.as_deref().is_none_or(|e| day <= e)
                 })
         })
-        .map(Occurrence::to_json)
+        .map(|o| o.to_json(&origin))
         .collect();
     Json(json!({
         "occurrences": occurrences,
@@ -421,7 +452,12 @@ async fn explore(State(fake): Shared, Query(query): Query<ExploreQuery>) -> Json
     }))
 }
 
-async fn profile_feed(State(fake): Shared, Path(did): Path<String>) -> Json<Value> {
+async fn profile_feed(
+    State(fake): Shared,
+    headers: HeaderMap,
+    Path(did): Path<String>,
+) -> Json<Value> {
+    let origin = origin(&headers);
     let world = fake.world.lock().unwrap();
     let theirs: Vec<&Occurrence> = world.indexed.iter().filter(|o| o.observer == did).collect();
     let mut species: Vec<&str> = theirs
@@ -438,7 +474,7 @@ async fn profile_feed(State(fake): Shared, Path(did): Path<String>) -> Json<Valu
             "identifications": theirs.iter().filter(|o| o.identification.is_some()).count(),
             "species": species.len(),
         },
-        "occurrences": theirs.iter().map(|o| o.to_json()).collect::<Vec<_>>(),
+        "occurrences": theirs.iter().map(|o| o.to_json(&origin)).collect::<Vec<_>>(),
         "identifications": [],
         "cursor": null,
     }))
@@ -453,7 +489,12 @@ struct BboxQuery {
     max_lng: f64,
 }
 
-async fn bbox(State(fake): Shared, Query(area): Query<BboxQuery>) -> Json<Value> {
+async fn bbox(
+    State(fake): Shared,
+    headers: HeaderMap,
+    Query(area): Query<BboxQuery>,
+) -> Json<Value> {
+    let origin = origin(&headers);
     let world = fake.world.lock().unwrap();
     let occurrences: Vec<Value> = world
         .indexed
@@ -462,7 +503,7 @@ async fn bbox(State(fake): Shared, Query(area): Query<BboxQuery>) -> Json<Value>
             (area.min_lat..=area.max_lat).contains(&o.latitude)
                 && (area.min_lng..=area.max_lng).contains(&o.longitude)
         })
-        .map(Occurrence::to_json)
+        .map(|o| o.to_json(&origin))
         .collect();
     Json(json!({
         "meta": {
@@ -522,6 +563,8 @@ struct Write {
     taxon_rank: Option<String>,
     kingdom: Option<String>,
     taxon_id: Option<String>,
+    /// On an update, the photos to keep; without it, all of them.
+    retained_blob_cids: Option<Vec<String>>,
 }
 
 impl Write {
@@ -577,6 +620,7 @@ async fn create(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
         longitude: write.longitude,
         uncertainty_meters: write.coordinate_uncertainty_in_meters,
         remarks: write.occurrence_remarks,
+        images: Vec::new(),
     };
     let response = saved(&occurrence);
     world.save(occurrence);
@@ -603,6 +647,15 @@ async fn update(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
     // Without a name the update adds no identification, so the ones the
     // occurrence has stand.
     let identification = write.identification().or(existing.identification.clone());
+    let images = match &write.retained_blob_cids {
+        Some(kept) => existing
+            .images
+            .iter()
+            .filter(|cid| kept.contains(cid))
+            .cloned()
+            .collect(),
+        None => existing.images.clone(),
+    };
     let occurrence = Occurrence {
         cid,
         identification,
@@ -611,11 +664,18 @@ async fn update(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
         longitude: write.longitude,
         uncertainty_meters: write.coordinate_uncertainty_in_meters,
         remarks: write.occurrence_remarks,
+        images,
         ..existing
     };
     let response = saved(&occurrence);
     world.save(occurrence);
     response.into_response()
+}
+
+/// Every photo is the same picture.
+async fn photo(Path((_did, _cid)): Path<(String, String)>) -> Response {
+    let png: &[u8] = include_bytes!("photo.png");
+    ([(header::CONTENT_TYPE, "image/png")], png).into_response()
 }
 
 async fn reset(State(fake): Shared, body: Bytes) -> Response {
@@ -639,12 +699,15 @@ async fn index(State(fake): Shared) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn state(State(fake): Shared) -> Json<Value> {
+async fn state(State(fake): Shared, headers: HeaderMap) -> Json<Value> {
+    let origin = origin(&headers);
     let world = fake.world.lock().unwrap();
+    let json =
+        |list: &[Occurrence]| -> Vec<Value> { list.iter().map(|o| o.to_json(&origin)).collect() };
     Json(json!({
         "holdIndexing": world.hold_indexing,
-        "indexed": world.indexed.iter().map(Occurrence::to_json).collect::<Vec<_>>(),
-        "held": world.held.iter().map(Occurrence::to_json).collect::<Vec<_>>(),
+        "indexed": json(&world.indexed),
+        "held": json(&world.held),
     }))
 }
 

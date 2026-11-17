@@ -107,6 +107,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -139,6 +140,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.UUID
+import kotlinx.coroutines.launch
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -783,12 +785,24 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
         occurrence ?: return@Scaffold
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
             if (occurrence.imageUrls.isNotEmpty()) {
-                val pager = rememberPagerState { occurrence.imageUrls.size }
+                val urls = occurrence.imageUrls
+                val pager = rememberPagerState { urls.size }
+                var viewing by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
                 HorizontalPager(pager, Modifier.fillMaxWidth().height(320.dp)) { page ->
                     AsyncImage(
-                        occurrence.imageUrls[page], null,
-                        Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                        urls[page], "Photo ${page + 1} of ${urls.size}",
+                        Modifier.fillMaxSize().clickable(onClickLabel = "View full screen") {
+                            viewing = true
+                        },
+                        contentScale = ContentScale.Fit,
                     )
+                }
+                if (viewing) {
+                    PhotoViewer(urls, pager.currentPage) { page ->
+                        viewing = false
+                        scope.launch { pager.scrollToPage(page) }
+                    }
                 }
             }
             ListItem(
