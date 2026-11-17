@@ -531,11 +531,17 @@ struct OccurrenceDetail: View {
     let occurrence: OccurrenceView
     @State private var editing: DraftRoute?
 
+    /// The core's current copy, which changes when an edit is saved, else the
+    /// one opened if it has since left both lists.
+    private var shown: OccurrenceView {
+        (core.view.explore + core.view.mine).first { $0.uri == occurrence.uri } ?? occurrence
+    }
+
     var body: some View {
         List {
-            if !occurrence.imageUrls.isEmpty {
+            if !shown.imageUrls.isEmpty {
                 TabView {
-                    ForEach(occurrence.imageUrls, id: \.self) { url in
+                    ForEach(shown.imageUrls, id: \.self) { url in
                         AsyncImage(url: URL(string: url)) { image in
                             image.resizable().scaledToFit()
                         } placeholder: {
@@ -549,20 +555,20 @@ struct OccurrenceDetail: View {
             }
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(occurrence.title).font(.title2).bold()
-                    if let name = occurrence.scientificName, name != occurrence.title {
+                    Text(shown.title).font(.title2).bold()
+                    if let name = shown.scientificName, name != shown.title {
                         Text(name).italic().foregroundStyle(.secondary)
                     }
                 }
-                LabeledContent("Observer", value: occurrence.observer)
-                if let date = Dates.display(occurrence.eventDate) {
+                LabeledContent("Observer", value: shown.observer)
+                if let date = Dates.display(shown.eventDate) {
                     LabeledContent("Observed", value: date)
                 }
             }
-            if let remarks = occurrence.remarks, !remarks.isEmpty {
+            if let remarks = shown.remarks, !remarks.isEmpty {
                 Section("Notes") { Text(remarks) }
             }
-            if let latitude = occurrence.latitude, let longitude = occurrence.longitude {
+            if let latitude = shown.latitude, let longitude = shown.longitude {
                 Section("Location") {
                     PointMap(latitude: latitude, longitude: longitude)
                         .frame(height: 200)
@@ -575,10 +581,10 @@ struct OccurrenceDetail: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if occurrence.isMine {
+            if shown.isMine {
                 Button("Edit") {
                     let id = UUID().uuidString
-                    core.update(.editOccurrence(id: id, uri: occurrence.uri))
+                    core.update(.editOccurrence(id: id, uri: shown.uri))
                     editing = DraftRoute(id: id)
                 }
             }

@@ -754,9 +754,11 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
-    val occurrence = remember(uri) {
-        (core.view.explore + core.view.mine).firstOrNull { it.uri == uri }
-    }
+    // The core's current copy, which changes when an edit is saved, else the
+    // one opened if it has since left both lists.
+    val current = (core.view.explore + core.view.mine).firstOrNull { it.uri == uri }
+    val opened = remember(uri) { current }
+    val occurrence = current ?: opened
     Scaffold(
         topBar = {
             TopAppBar(

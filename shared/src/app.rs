@@ -12,7 +12,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    api::{self, MeResponse, Occurrence, OccurrenceList, TaxaResponse},
+    api::{self, MeResponse, Occurrence, OccurrenceList, SavedRecord, TaxaResponse},
     capabilities::{
         FileOperation, FileResult, Fix, LocationOperation, current_location, file_request,
     },
@@ -211,6 +211,9 @@ pub struct Model {
     /// Bumped on every reload so answers to superseded requests are dropped.
     pub explore_generation: u32,
     pub mine: Vec<Occurrence>,
+    /// Edits the server has saved but not yet indexed, shown in place of the
+    /// server's older copies until it has.
+    pub sent_edits: Vec<Occurrence>,
     pub taxon_query: String,
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
@@ -355,11 +358,42 @@ impl Model {
         self.token = None;
         self.user = None;
         self.mine.clear();
+        self.sent_edits.clear();
         if self.filters.mine {
             self.filters.mine = false;
             return self.reload_explore();
         }
         Command::done()
+    }
+
+    /// Show each sent edit in place of the server's copies until `fetched`,
+    /// just loaded from the server, shows it has indexed the edit; then show
+    /// the server's copy everywhere. Only fetched copies count, since the
+    /// lists already hold the sent edits themselves.
+    fn show_sent_edits(&mut self, fetched: &[Occurrence]) {
+        let mut indexed = vec![];
+        self.sent_edits.retain(|edit| {
+            match fetched
+                .iter()
+                .find(|o| o.uri == edit.uri && o.has_indexed(edit))
+            {
+                Some(fresh) => {
+                    indexed.push(fresh.clone());
+                    false
+                }
+                None => true,
+            }
+        });
+        for shown in self.mine.iter_mut().chain(&mut self.explore) {
+            if let Some(copy) = self
+                .sent_edits
+                .iter()
+                .chain(&indexed)
+                .find(|o| o.uri == shown.uri)
+            {
+                shown.clone_from(copy);
+            }
+        }
     }
 
     /// The DID explore is limited to, when "Yours" is on and someone is
@@ -725,8 +759,23 @@ impl App for Observing {
                 let mut commands = vec![];
                 let mut keep_syncing = true;
                 match result {
-                    FileResult::Response { status, .. } if (200..300).contains(&status) => {
+                    FileResult::Response { status, body } if (200..300).contains(&status) => {
                         let draft = model.drafts.remove(index);
+                        // The server indexes the edit a moment after saving
+                        // it, so the reloads below can still return the
+                        // occurrence as it was.
+                        let cid = serde_json::from_str::<SavedRecord>(&body).map(|r| r.cid);
+                        let shown = model
+                            .mine
+                            .iter()
+                            .chain(&model.explore)
+                            .find(|o| Some(&o.uri) == draft.remote_uri.as_ref());
+                        if let (Some(shown), Ok(cid)) = (shown, cid) {
+                            let edit = shown.with_edit(&draft, cid);
+                            model.sent_edits.retain(|e| e.uri != edit.uri);
+                            model.sent_edits.push(edit);
+                            model.show_sent_edits(&[]);
+                        }
                         commands.push(Model::delete_photos(draft.photos));
                         // The local copies predate the upload, and editing
                         // one again would send its old fields back.
@@ -853,11 +902,13 @@ impl App for Observing {
                 } else {
                     model.cursor = list.cursor;
                 }
+                let fetched = occurrences.clone();
                 if append {
                     model.explore.append(&mut occurrences);
                 } else {
                     model.explore = occurrences;
                 }
+                model.show_sent_edits(&fetched);
                 model.explore_loaded = true;
                 model.explore_from_cache = false;
                 // Filters aren't saved, so results limited to one user would
@@ -905,6 +956,8 @@ impl App for Observing {
                         }
                     }
                     model.mine = list.occurrences;
+                    let fetched = model.mine.clone();
+                    model.show_sent_edits(&fetched);
                 }
                 render()
             }

@@ -15,6 +15,12 @@ pub struct MeResponse {
     pub user: Option<User>,
 }
 
+/// The answer to creating or updating a record.
+#[derive(Deserialize, Debug)]
+pub struct SavedRecord {
+    pub cid: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct OccurrenceList {
     pub occurrences: Vec<Occurrence>,
@@ -31,6 +37,9 @@ pub struct TaxaResponse {
 #[serde(rename_all = "camelCase")]
 pub struct Occurrence {
     pub uri: String,
+    /// The revision, which changes with every edit.
+    #[serde(default)]
+    pub cid: Option<String>,
     pub observer: Observer,
     #[serde(default)]
     pub community_id: Option<String>,
@@ -174,6 +183,54 @@ impl Occurrence {
                 external_records: self.external_records.clone(),
             },
         }
+    }
+
+    /// This occurrence as it will be once the server has indexed `draft`,
+    /// an edit of it saved as revision `cid`. Photos added in the edit are
+    /// left out, since the draft only has them as local files.
+    pub fn with_edit(&self, draft: &Draft, cid: String) -> Self {
+        let remarks = draft.remarks.trim();
+        Self {
+            cid: Some(cid),
+            // Clearing the taxon sends no name, which leaves the server's
+            // identifications as they were.
+            effective_taxonomy: draft
+                .taxon
+                .as_ref()
+                .map(|t| Taxonomy {
+                    scientific_name: t.scientific_name.clone(),
+                    taxon_id: t.taxon_id.clone(),
+                    vernacular_name: t.common_name.clone(),
+                    rank: (!t.rank.is_empty()).then(|| t.rank.clone()),
+                    kingdom: t.kingdom.clone(),
+                })
+                .or_else(|| self.effective_taxonomy.clone()),
+            event_date: draft.event_date.clone(),
+            location: draft
+                .latitude
+                .zip(draft.longitude)
+                .map(|(latitude, longitude)| Location {
+                    latitude,
+                    longitude,
+                    uncertainty_meters: draft.uncertainty_meters,
+                }),
+            occurrence_remarks: (!remarks.is_empty()).then(|| remarks.to_string()),
+            images: self
+                .images
+                .iter()
+                .filter(|i| draft.retained_images.iter().any(|r| r.cid == i.cid()))
+                .cloned()
+                .collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether the server has indexed `edit`, made by [`Self::with_edit`].
+    /// The identification an edit adds is indexed after the occurrence's new
+    /// revision, so until then the server's copy can still lack a taxon.
+    pub fn has_indexed(&self, edit: &Self) -> bool {
+        self.cid == edit.cid
+            && (edit.effective_taxonomy.is_none() || self.effective_taxonomy.is_some())
     }
 }
 

@@ -1052,6 +1052,128 @@ fn a_finished_upload_reloads_the_users_occurrences() {
     assert_eq!(view.explore[0].remarks.as_deref(), Some("moved"));
 }
 
+/// An occurrence of mine nobody has identified yet, at revision `cid`.
+fn unidentified(uri: &str, cid: &str) -> Json {
+    let mut value = occurrence(uri, "", None);
+    value.as_object_mut().unwrap().remove("effectiveTaxonomy");
+    value["cid"] = json!(cid);
+    value
+}
+
+fn live_oak() -> TaxonPick {
+    TaxonPick {
+        scientific_name: "Quercus agrifolia".into(),
+        common_name: Some("Coast Live Oak".into()),
+        rank: "species".into(),
+        kingdom: Some("Plantae".into()),
+        taxon_id: Some("https://www.gbif.org/species/1".into()),
+    }
+}
+
+/// Signed in, with an unidentified occurrence in explore, edited to be a
+/// coast live oak and sent. The server answers that it saved revision `c2`.
+fn identified_by_edit() -> Shell {
+    let mut shell = signed_in();
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [unidentified("at://me/occ/1", "c1")]}),
+    );
+    shell.send(Event::EditOccurrence {
+        id: "e1".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    shell.send(Event::SetTaxon {
+        id: "e1".into(),
+        taxon: Some(live_oak()),
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://me/occ/1","cid":"c2"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    shell
+}
+
+#[test]
+fn a_sent_edit_shows_while_the_server_still_has_the_old_revision() {
+    let mut shell = identified_by_edit();
+    // The server takes a moment to index the edit, so the reload right after
+    // still returns the old revision.
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [unidentified("at://me/occ/1", "c1")]}),
+    );
+    let view = shell.view();
+    assert_eq!(view.mine[0].title, "Coast Live Oak");
+    assert_eq!(view.explore[0].title, "Coast Live Oak");
+    assert_eq!(view.explore[0].rank.as_deref(), Some("species"));
+
+    shell.send(Event::EditOccurrence {
+        id: "e2".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    assert_eq!(shell.view().drafts[0].taxon, Some(live_oak()));
+}
+
+#[test]
+fn a_sent_edit_shows_until_its_identification_is_indexed() {
+    let mut shell = identified_by_edit();
+    // The new revision is indexed before the identification that follows it.
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [unidentified("at://me/occ/1", "c2")]}),
+    );
+    assert_eq!(shell.view().mine[0].title, "Coast Live Oak");
+}
+
+#[test]
+fn a_sent_edit_saved_again_before_it_is_indexed_still_shows() {
+    let mut shell = identified_by_edit();
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [unidentified("at://me/occ/1", "c1")]}),
+    );
+    shell.send(Event::EditOccurrence {
+        id: "e2".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    shell.send(Event::SubmitDraft { id: "e2".into() });
+    let mut upload = shell.take_upload().unwrap();
+    // Nothing changed, so the server saved the same revision.
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://me/occ/1","cid":"c2"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [unidentified("at://me/occ/1", "c1")]}),
+    );
+    assert_eq!(shell.view().mine[0].title, "Coast Live Oak");
+}
+
+#[test]
+fn the_server_copy_replaces_a_sent_edit_once_indexed() {
+    let mut shell = identified_by_edit();
+    let mut indexed = occurrence("at://me/occ/1", "Quercus agrifolia", None);
+    indexed["cid"] = json!("c2");
+    indexed["effectiveTaxonomy"]["vernacularName"] = json!("California Live Oak");
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": [indexed]}),
+    );
+    let view = shell.view();
+    assert_eq!(view.mine[0].title, "California Live Oak");
+    assert_eq!(view.explore[0].title, "California Live Oak");
+}
+
 #[test]
 fn a_draft_that_cannot_be_sent_fails_and_the_queue_moves_on() {
     let mut shell = signed_in();
