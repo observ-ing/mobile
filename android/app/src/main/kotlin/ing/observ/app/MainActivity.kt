@@ -54,6 +54,8 @@ class MainActivity : ComponentActivity() {
         // looked at still draw offline.
         OfflineManager.getInstance(this).setMaximumAmbientCacheSize(256L shl 20, null)
         enableEdgeToEdge()
+        // Before the core starts, which the first activity of a process does.
+        LaunchArguments.read(intent)
         val core = (application as ObservingApp).core
         setContent { ObservingTheme { App(core) } }
     }

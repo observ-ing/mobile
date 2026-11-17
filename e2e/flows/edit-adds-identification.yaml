@@ -1,0 +1,31 @@
+# An identification added in an edit shows on the detail screen and in the
+# editor at once, though the server hasn't indexed the edit yet.
+appId: ing.observ.app
+name: An edit's new identification shows before the server indexes it
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"holdIndexing": true,
+         "occurrences": [{"rkey": "one", "eventDate": "2026-11-10"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- tapOn: Edit
+- runFlow:
+    file: ../subflows/pick-taxon.yaml
+    env:
+      NAME: quercus agri
+      RESULT: Coast Live Oak
+- tapOn: Save
+# iOS returns to the detail screen, Android to Explore.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Coast Live Oak
+- assertVisible: Observer
+- assertVisible: Coast Live Oak
+- tapOn: Edit
+# iOS reads the editor's row out whole, as "Species, Coast Live Oak".
+- assertVisible: .*Coast Live Oak.*

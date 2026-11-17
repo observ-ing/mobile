@@ -35,8 +35,12 @@ final class Core {
                     self.update(.connectivityChanged(online: online))
                 } else {
                     self.started = true
+                    // A launch that names a server brings its own session,
+                    // if any; the saved token is for the configured server.
+                    let token = LaunchArguments.token
+                        ?? (LaunchArguments.url == nil ? Keychain.token : nil)
                     self.update(.started(
-                        token: Keychain.token, online: online,
+                        token: token, online: online,
                         baseUrl: self.baseURL.absoluteString
                     ))
                 }
@@ -70,8 +74,11 @@ final class Core {
             // swiftlint:disable:next force_try
             view = try! .bincodeDeserialize(input: [UInt8](ffi.view()))
             // The core signs out by itself when the server rejects the
-            // token, so a stored one would only be rejected again.
-            if wasSignedIn && !view.signedIn { Keychain.token = nil }
+            // token, so a stored one would only be rejected again. A token
+            // from the launch is the one rejected, not the stored one.
+            if wasSignedIn && !view.signedIn && LaunchArguments.token == nil {
+                Keychain.token = nil
+            }
         case let .http(http):
             Task {
                 let result = await HTTPClient.perform(http)
@@ -98,9 +105,11 @@ final class Core {
 
     // MARK: - Conveniences for views
 
-    /// The observ.ing server, from the `OBSERVING_URL` build setting.
+    /// The observ.ing server, from the `OBSERVING_URL` build setting unless
+    /// a debug launch named another.
     let baseURL: URL = {
-        let configured = (Bundle.main.object(forInfoDictionaryKey: "ObservingURL") as? String)?
+        let configured = (LaunchArguments.url
+            ?? Bundle.main.object(forInfoDictionaryKey: "ObservingURL") as? String)?
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         return configured.flatMap { $0.isEmpty ? nil : URL(string: $0) }
             ?? URL(string: "https://observ.ing")!
@@ -204,6 +213,24 @@ struct KeyValueStore {
         } catch {
             return .err(error: .io(message: error.localizedDescription))
         }
+    }
+}
+
+/// Debug builds only: a server and session token given as launch arguments,
+/// `-observingUrl http://127.0.0.1:8787 -observingToken fake-token`, as the
+/// end-to-end tests in e2e/ do. Neither is saved.
+enum LaunchArguments {
+    static var url: String? { value("observingUrl") }
+    static var token: String? { value("observingToken") }
+
+    private static func value(_ key: String) -> String? {
+        #if DEBUG
+        // Launch arguments of the form `-key value` land in UserDefaults'
+        // argument domain. An empty one counts as none, as on Android.
+        return UserDefaults.standard.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+        #else
+        return nil
+        #endif
     }
 }
 

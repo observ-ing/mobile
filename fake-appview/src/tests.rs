@@ -1,0 +1,269 @@
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::{OTHER_DID, Seed, USER_DID, contract::Contract, router};
+
+const UNIDENTIFIED: &str = "at://did:plc:fake-me/bio.lexicons.temp.v0-1.occurrence/unidentified";
+const SQUIRREL: &str = "at://did:plc:fake-other/bio.lexicons.temp.v0-1.occurrence/squirrel";
+
+async fn send(app: &Router, method: Method, url: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(url)
+        .header("authorization", "Bearer fake-token");
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
+async fn get(app: &Router, url: &str) -> Value {
+    let (status, body) = send(app, Method::GET, url, None).await;
+    assert_eq!(status, StatusCode::OK, "{url}: {body}");
+    body
+}
+
+fn edit(uri: &str, name: Option<&str>) -> Value {
+    let mut body = json!({"uri": uri, "latitude": 37.8, "longitude": -122.25});
+    if let Some(name) = name {
+        body["scientificName"] = json!(name);
+        body["taxonRank"] = json!("species");
+    }
+    body
+}
+
+fn uris(list: &Value) -> Vec<&str> {
+    list["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["uri"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn responses_match_the_spec_and_the_app_reads_them() {
+    let app = router(Seed::sample());
+    let contract = Contract::bundled();
+    let check = |path: &str, method: &str, body: &Value| {
+        contract
+            .check_response(method, path, body)
+            .unwrap_or_else(|e| panic!("{method} {path} {e}: {body}"));
+    };
+
+    let me = get(&app, "/oauth/me").await;
+    check("/oauth/me", "get", &me);
+    serde_json::from_value::<shared::api::MeResponse>(me).unwrap();
+
+    let explore = get(&app, "/api/feeds/explore?limit=30").await;
+    check("/api/feeds/explore", "get", &explore);
+    let list: shared::api::OccurrenceList = serde_json::from_value(explore).unwrap();
+    assert_eq!(list.occurrences.len(), 3);
+
+    let feed = get(&app, &format!("/api/profiles/{USER_DID}/feed?limit=30")).await;
+    check("/api/profiles/{did}/feed", "get", &feed);
+    serde_json::from_value::<shared::api::OccurrenceList>(feed).unwrap();
+
+    let bbox = get(
+        &app,
+        "/api/occurrences/bbox?minLat=37&minLng=-123&maxLat=38&maxLng=-122&limit=500",
+    )
+    .await;
+    check("/api/occurrences/bbox", "get", &bbox);
+    serde_json::from_value::<shared::api::OccurrenceList>(bbox).unwrap();
+
+    let taxa = get(&app, "/api/taxa/search?q=oak").await;
+    check("/api/taxa/search", "get", &taxa);
+    let taxa: shared::api::TaxaResponse = serde_json::from_value(taxa).unwrap();
+    assert!(
+        taxa.results
+            .iter()
+            .any(|t| t.scientific_name == "Quercus agrifolia")
+    );
+
+    let (status, saved) = send(
+        &app,
+        Method::PUT,
+        "/api/occurrences",
+        Some(edit(UNIDENTIFIED, None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    check("/api/occurrences", "put", &saved);
+
+    let created = json!({"latitude": 37.8, "longitude": -122.25, "eventDate": "2026-11-16"});
+    let (status, saved) = send(&app, Method::POST, "/api/occurrences", Some(created)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    check("/api/occurrences", "post", &saved);
+}
+
+#[tokio::test]
+async fn an_edit_held_from_indexing_shows_only_once_indexed() {
+    let app = router(Seed {
+        hold_indexing: true,
+        ..Seed::sample()
+    });
+    let (status, saved) = send(
+        &app,
+        Method::PUT,
+        "/api/occurrences",
+        Some(edit(UNIDENTIFIED, Some("Quercus agrifolia"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let feed = get(&app, &format!("/api/profiles/{USER_DID}/feed")).await;
+    let shown = &feed["occurrences"][0];
+    assert_eq!(shown["uri"], UNIDENTIFIED);
+    assert_ne!(shown["cid"], saved["cid"]);
+    assert!(shown["effectiveTaxonomy"].is_null());
+
+    let (status, _) = send(&app, Method::POST, "/fake/index", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let feed = get(&app, &format!("/api/profiles/{USER_DID}/feed")).await;
+    let shown = &feed["occurrences"][0];
+    assert_eq!(shown["cid"], saved["cid"]);
+    assert_eq!(
+        shown["effectiveTaxonomy"]["vernacularName"],
+        "Coast Live Oak"
+    );
+}
+
+#[tokio::test]
+async fn an_edit_without_a_name_keeps_the_identification() {
+    let app = router(Seed::sample());
+    let oak = UNIDENTIFIED.replace("unidentified", "oak");
+    let (status, saved) = send(
+        &app,
+        Method::PUT,
+        "/api/occurrences",
+        Some(edit(&oak, None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let feed = get(&app, &format!("/api/profiles/{USER_DID}/feed")).await;
+    let shown = feed["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["uri"] == oak.as_str())
+        .unwrap();
+    assert_eq!(shown["cid"], saved["cid"]);
+    assert_eq!(
+        shown["effectiveTaxonomy"]["scientificName"],
+        "Quercus agrifolia"
+    );
+}
+
+#[tokio::test]
+async fn a_seeded_event_time_gives_a_valid_creation_time() {
+    let app = router(Seed::sample());
+    let seed = json!({"occurrences": [
+        {"rkey": "timed", "eventDate": "2026-11-10T09:30:00-08:00"},
+    ]});
+    let (status, _) = send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(
+        explore["occurrences"][0]["createdAt"],
+        "2026-11-10T12:00:00Z"
+    );
+}
+
+#[tokio::test]
+async fn writes_the_spec_rejects_are_refused() {
+    let app = router(Seed::sample());
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/occurrences",
+        Some(json!({"longitude": -122.25})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"].as_str().unwrap().contains("latitude"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn writes_need_a_token_and_the_users_own_occurrence() {
+    let app = router(Seed::sample());
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/occurrences")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"latitude": 1.0, "longitude": 1.0}).to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send(
+        &app,
+        Method::PUT,
+        "/api/occurrences",
+        Some(edit(SQUIRREL, None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn explore_filters_by_observer_and_taxon() {
+    let app = router(Seed::sample());
+    let theirs = get(&app, &format!("/api/feeds/explore?observer={OTHER_DID}")).await;
+    assert_eq!(uris(&theirs), vec![SQUIRREL]);
+    let oaks = get(&app, "/api/feeds/explore?taxon=quercus").await;
+    assert_eq!(uris(&oaks).len(), 1);
+}
+
+#[tokio::test]
+async fn reset_replaces_the_occurrences() {
+    let app = router(Seed::sample());
+    let seed = json!({"occurrences": [{"rkey": "only", "scientificName": null}]});
+    let (status, _) = send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(
+        uris(&explore),
+        vec!["at://did:plc:fake-me/bio.lexicons.temp.v0-1.occurrence/only"]
+    );
+}
+
+#[tokio::test]
+async fn the_contract_rejects_a_response_missing_a_required_field() {
+    let app = router(Seed::sample());
+    let mut explore = get(&app, "/api/feeds/explore").await;
+    explore["occurrences"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("qualityIssues");
+    explore["occurrences"][1]["location"]["latitude"] = json!("north");
+    let error = Contract::bundled()
+        .check_response("get", "/api/feeds/explore", &explore)
+        .unwrap_err();
+    assert!(error.contains("qualityIssues"), "{error}");
+    assert!(error.contains("/occurrences/1"), "{error}");
+}

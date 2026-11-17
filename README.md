@@ -12,6 +12,8 @@ its own native UI (SwiftUI, Jetpack Compose with Material 3).
   storage, device location, photo uploads).
 - `ios/`: SwiftUI shell. `Observing/Core.swift` carries out the effects.
 - `android/`: Compose shell. `app/.../Core.kt` carries out the effects.
+- `fake-appview/`: a stand-in for the observ.ing server, for end-to-end tests.
+- `e2e/`: end-to-end [Maestro](https://maestro.dev) flows that drive the apps.
 
 The Swift and Kotlin versions of the core's types, and the compiled Rust
 libraries, are generated into `ios/generated` and `android/generated` and are
@@ -20,11 +22,55 @@ not checked in.
 ## Building
 
 ```bash
-make test             # core unit tests
+make test             # core and fake appview unit tests
 make ios              # generate code and ios/Observing.xcodeproj, then build in Xcode
 make ios-install      # build and install on connected devices (or IOS_DEVICE)
 make android          # generate code and build android/app/build/outputs/apk/debug
 make android-install  # build and install on connected devices (or ANDROID_SERIAL)
+make e2e-android      # end-to-end flows on a connected device or emulator
+make e2e-ios          # end-to-end flows on the "Observing E2E" simulator
+```
+
+## Testing
+
+Most behavior lives in the core, and `shared/src/tests.rs` tests it by
+playing the shell: sending events and answering effects. What the core can't
+cover, such as a screen showing a stale copy of what the core holds, is
+covered by end-to-end flows in `e2e/flows/`, which drive the real apps
+against `fake-appview`.
+
+- **The fake appview** serves the endpoints the apps use on
+  `127.0.0.1:8787`, with any Bearer token counting as one signed-in user. Its
+  responses are checked against the real server's OpenAPI spec, vendored as
+  `fake-appview/openapi.json` (`make openapi` refreshes it), and it answers
+  writes whose bodies the spec rejects with a 400 (query parameters aren't
+  checked). Saves are indexed at once unless a
+  flow holds them, which is how the real server's indexing delay is
+  reproduced. Each flow seeds it through `POST /fake/reset`; `src/lib.rs`
+  lists the control endpoints.
+- **Signed in without an account.** Debug builds take the server and session
+  token as launch arguments, `observingUrl` and `observingToken` (intent
+  extras on Android, `-observingUrl ...` arguments on iOS). Neither is saved.
+  Release builds ignore them.
+- **Maestro** runs the flows. Install it with its
+  [installer](https://docs.maestro.dev/getting-started/installing-maestro),
+  which puts it in `~/.maestro/bin`; the Makefile looks there and on `PATH`,
+  and turns its analytics off. Flows start with `clearState`, which wipes the
+  app's data on the device, so `make e2e-ios` uses a simulator of its own and
+  `make e2e-android` should be pointed (with `ANDROID_SERIAL`) at an emulator
+  whose app data doesn't matter. Results and failure screenshots are in
+  `~/.maestro/tests/`.
+
+To look around the apps signed in by hand, run `make fake-appview`, install
+a debug build, and launch it with the arguments:
+
+```bash
+xcrun simctl launch --terminate-running-process booted ing.observ.app \
+  -observingUrl http://127.0.0.1:8787 -observingToken fake-token
+
+adb reverse tcp:8787 tcp:8787
+adb shell am start -S -n ing.observ.app/.MainActivity \
+  --es observingUrl http://127.0.0.1:8787 --es observingToken fake-token
 ```
 
 ## How things work

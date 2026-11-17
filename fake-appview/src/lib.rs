@@ -1,0 +1,652 @@
+//! A stand-in for the observ.ing appview, for driving the apps end to end
+//! without a real account or server.
+//!
+//! It serves the endpoints the apps use, shaped like the real server's
+//! responses and checked against its OpenAPI spec (see [`contract`]). Any
+//! bearer token counts as the signed-in user [`USER_DID`]. Write bodies the
+//! spec rejects are answered with a 400, so a run also catches the apps
+//! drifting from the API; query parameters aren't checked.
+//!
+//! The real appview indexes a write a moment after saving it, from the
+//! firehose. The fake indexes writes at once unless told to hold them, so a
+//! test can see what the apps show in between.
+//!
+//! Control endpoints, under `/fake`:
+//! - `POST /fake/reset` replaces everything with the [`Seed`] in the body, or
+//!   with [`Seed::sample`] when there is no body.
+//! - `POST /fake/index` indexes the writes being held.
+//! - `GET /fake/state` shows what is indexed and what is held.
+//!
+//! Photos sent with a write are accepted and dropped; occurrences have no
+//! images.
+
+pub mod contract;
+
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::contract::Contract;
+
+/// The signed-in user, whichever token the app sends.
+pub const USER_DID: &str = "did:plc:fake-me";
+pub const USER_HANDLE: &str = "me.test";
+/// Someone else, whose occurrences the user can see but not edit.
+pub const OTHER_DID: &str = "did:plc:fake-other";
+const COLLECTION: &str = "bio.lexicons.temp.v0-1.occurrence";
+
+struct Taxon {
+    scientific_name: &'static str,
+    common_name: &'static str,
+    rank: &'static str,
+    kingdom: &'static str,
+    gbif_id: u32,
+}
+
+/// What taxon search finds.
+const TAXA: &[Taxon] = &[
+    Taxon {
+        scientific_name: "Quercus agrifolia",
+        common_name: "Coast Live Oak",
+        rank: "species",
+        kingdom: "Plantae",
+        gbif_id: 2_878_688,
+    },
+    Taxon {
+        scientific_name: "Quercus lobata",
+        common_name: "Valley Oak",
+        rank: "species",
+        kingdom: "Plantae",
+        gbif_id: 2_878_340,
+    },
+    Taxon {
+        scientific_name: "Quercus",
+        common_name: "Oaks",
+        rank: "genus",
+        kingdom: "Plantae",
+        gbif_id: 2_877_951,
+    },
+    Taxon {
+        scientific_name: "Sciurus griseus",
+        common_name: "Western Gray Squirrel",
+        rank: "species",
+        kingdom: "Animalia",
+        gbif_id: 8_211_070,
+    },
+];
+
+fn taxon(scientific_name: &str) -> Option<&'static Taxon> {
+    TAXA.iter().find(|t| t.scientific_name == scientific_name)
+}
+
+#[derive(Clone, Debug)]
+struct Identification {
+    scientific_name: String,
+    rank: Option<String>,
+    kingdom: Option<String>,
+    taxon_id: Option<String>,
+}
+
+impl Identification {
+    fn known(scientific_name: &str) -> Self {
+        let known = taxon(scientific_name);
+        Self {
+            scientific_name: scientific_name.to_string(),
+            rank: known.map(|t| t.rank.to_string()),
+            kingdom: known.map(|t| t.kingdom.to_string()),
+            taxon_id: known.map(|t| format!("https://www.gbif.org/species/{}", t.gbif_id)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Occurrence {
+    uri: String,
+    cid: String,
+    observer: &'static str,
+    identification: Option<Identification>,
+    event_date: Option<String>,
+    latitude: f64,
+    longitude: f64,
+    uncertainty_meters: Option<i64>,
+    remarks: Option<String>,
+    created_at: String,
+}
+
+impl Occurrence {
+    /// As the appview serves it.
+    fn to_json(&self) -> Value {
+        let taxonomy = self.identification.as_ref().map(|i| {
+            json!({
+                "scientificName": i.scientific_name,
+                "taxonId": i.taxon_id,
+                "vernacularName": taxon(&i.scientific_name).map(|t| t.common_name),
+                "rank": i.rank,
+                "kingdom": i.kingdom,
+            })
+        });
+        let mut issues = vec!["MISSING_MEDIA"];
+        if self.identification.is_none() {
+            issues.push("NO_CONSENSUS_ID");
+        }
+        json!({
+            "uri": self.uri,
+            "cid": self.cid,
+            "observer": profile(self.observer),
+            "communityId": self.identification.as_ref().map(|i| &i.scientific_name),
+            "effectiveTaxonomy": taxonomy,
+            "identificationCount": u8::from(self.identification.is_some()),
+            "eventDate": self.event_date,
+            "location": {
+                "latitude": self.latitude,
+                "longitude": self.longitude,
+                "uncertaintyMeters": self.uncertainty_meters,
+            },
+            "occurrenceRemarks": self.remarks,
+            "images": [],
+            "externalRecords": [],
+            "createdAt": self.created_at,
+            "likeCount": 0,
+            "viewerHasLiked": false,
+            "qualityIssues": issues,
+        })
+    }
+
+    fn scientific_name(&self) -> &str {
+        self.identification
+            .as_ref()
+            .map_or("", |i| i.scientific_name.as_str())
+    }
+}
+
+fn profile(did: &str) -> Value {
+    let (handle, name) = if did == USER_DID {
+        (USER_HANDLE, "Test Observer")
+    } else {
+        ("other.test", "Another Observer")
+    };
+    json!({"did": did, "handle": handle, "displayName": name, "avatar": null})
+}
+
+/// The state to start from.
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Seed {
+    #[serde(default)]
+    pub occurrences: Vec<SeedOccurrence>,
+    /// Hold writes unindexed until `POST /fake/index`.
+    #[serde(default)]
+    pub hold_indexing: bool,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeedOccurrence {
+    /// The last part of its URI, `at://<did>/<collection>/<rkey>`.
+    pub rkey: String,
+    /// Observed by the signed-in user, rather than someone else.
+    #[serde(default = "yes")]
+    pub mine: bool,
+    /// Its identification, if any. Names in the fake's taxon list get their
+    /// common name, rank, and kingdom.
+    pub scientific_name: Option<String>,
+    #[serde(default)]
+    pub event_date: Option<String>,
+    #[serde(default = "default_latitude")]
+    pub latitude: f64,
+    #[serde(default = "default_longitude")]
+    pub longitude: f64,
+    #[serde(default)]
+    pub remarks: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_latitude() -> f64 {
+    37.8
+}
+
+fn default_longitude() -> f64 {
+    -122.25
+}
+
+impl Seed {
+    /// A few occurrences to look around with: one of the user's without an
+    /// identification, one with, and someone else's.
+    pub fn sample() -> Self {
+        let occurrence = |rkey: &str, mine, name: Option<&str>, date: &str| SeedOccurrence {
+            rkey: rkey.into(),
+            mine,
+            scientific_name: name.map(Into::into),
+            event_date: Some(date.into()),
+            latitude: default_latitude(),
+            longitude: default_longitude(),
+            remarks: None,
+        };
+        Self {
+            occurrences: vec![
+                occurrence("unidentified", true, None, "2026-11-10"),
+                occurrence("oak", true, Some("Quercus agrifolia"), "2026-11-09"),
+                occurrence("squirrel", false, Some("Sciurus griseus"), "2026-11-08"),
+            ],
+            hold_indexing: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct World {
+    /// What reads return, newest first.
+    indexed: Vec<Occurrence>,
+    /// Writes saved but not yet indexed.
+    held: Vec<Occurrence>,
+    hold_indexing: bool,
+    revisions: u32,
+}
+
+impl World {
+    fn from_seed(seed: Seed) -> Self {
+        let mut world = Self {
+            hold_indexing: seed.hold_indexing,
+            ..Self::default()
+        };
+        for s in seed.occurrences {
+            let observer = if s.mine { USER_DID } else { OTHER_DID };
+            let occurrence = Occurrence {
+                uri: format!("at://{observer}/{COLLECTION}/{}", s.rkey),
+                cid: world.next_cid(),
+                observer,
+                identification: s.scientific_name.as_deref().map(Identification::known),
+                // Noon on the day of the event, which may be a full timestamp.
+                created_at: format!(
+                    "{}T12:00:00Z",
+                    s.event_date
+                        .as_deref()
+                        .and_then(|d| d.get(..10))
+                        .unwrap_or("2026-11-01")
+                ),
+                event_date: s.event_date,
+                latitude: s.latitude,
+                longitude: s.longitude,
+                uncertainty_meters: None,
+                remarks: s.remarks,
+            };
+            world.indexed.push(occurrence);
+        }
+        world
+    }
+
+    fn next_cid(&mut self) -> String {
+        self.revisions += 1;
+        format!("bafyfake{}", self.revisions)
+    }
+
+    /// The latest saved version, indexed or not.
+    fn latest(&self, uri: &str) -> Option<&Occurrence> {
+        self.held
+            .iter()
+            .find(|o| o.uri == uri)
+            .or_else(|| self.indexed.iter().find(|o| o.uri == uri))
+    }
+
+    fn save(&mut self, occurrence: Occurrence) {
+        if self.hold_indexing {
+            self.held.retain(|o| o.uri != occurrence.uri);
+            self.held.push(occurrence);
+        } else {
+            self.index(occurrence);
+        }
+    }
+
+    fn index(&mut self, occurrence: Occurrence) {
+        match self.indexed.iter_mut().find(|o| o.uri == occurrence.uri) {
+            Some(shown) => *shown = occurrence,
+            None => self.indexed.insert(0, occurrence),
+        }
+    }
+}
+
+struct Fake {
+    world: Mutex<World>,
+    contract: Contract,
+}
+
+type Shared = State<Arc<Fake>>;
+
+pub fn router(seed: Seed) -> Router {
+    let fake = Arc::new(Fake {
+        world: Mutex::new(World::from_seed(seed)),
+        contract: Contract::bundled(),
+    });
+    Router::new()
+        .route("/oauth/me", get(me))
+        .route("/api/feeds/explore", get(explore))
+        .route("/api/profiles/{did}/feed", get(profile_feed))
+        .route("/api/occurrences/bbox", get(bbox))
+        .route("/api/taxa/search", get(taxa_search))
+        .route("/api/occurrences", post(create).put(update))
+        .route("/fake/reset", post(reset))
+        .route("/fake/index", post(index))
+        .route("/fake/state", get(state))
+        // Photos arrive base64-encoded in the JSON body.
+        .layer(DefaultBodyLimit::max(64 << 20))
+        .layer(middleware::from_fn(log))
+        .with_state(fake)
+}
+
+async fn log(request: Request, next: Next) -> Response {
+    let line = format!("{} {}", request.method(), request.uri());
+    let response = next.run(request).await;
+    eprintln!("{line} -> {}", response.status().as_u16());
+    response
+}
+
+fn error(status: StatusCode, message: impl Into<String>) -> Response {
+    let message = message.into();
+    eprintln!("  {message}");
+    (status, Json(json!({"error": message}))).into_response()
+}
+
+fn signed_in(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Bearer ") && v.len() > "Bearer ".len())
+}
+
+async fn me(headers: HeaderMap) -> Json<Value> {
+    let user = signed_in(&headers).then(|| profile(USER_DID));
+    Json(json!({ "user": user }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExploreQuery {
+    taxon: Option<String>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    observer: Option<String>,
+}
+
+async fn explore(State(fake): Shared, Query(query): Query<ExploreQuery>) -> Json<Value> {
+    let world = fake.world.lock().unwrap();
+    let taxon = query.taxon.as_deref().map(str::to_lowercase);
+    let occurrences: Vec<Value> = world
+        .indexed
+        .iter()
+        .filter(|o| {
+            query
+                .observer
+                .as_deref()
+                .is_none_or(|did| o.observer == did)
+        })
+        .filter(|o| {
+            taxon
+                .as_deref()
+                .is_none_or(|t| o.scientific_name().to_lowercase().starts_with(t))
+        })
+        .filter(|o| {
+            let day = o.event_date.as_deref().map(|d| d.get(..10).unwrap_or(d));
+            let dated = query.start_date.is_none() && query.end_date.is_none();
+            dated
+                || day.is_some_and(|day| {
+                    query.start_date.as_deref().is_none_or(|s| day >= s)
+                        && query.end_date.as_deref().is_none_or(|e| day <= e)
+                })
+        })
+        .map(Occurrence::to_json)
+        .collect();
+    Json(json!({
+        "occurrences": occurrences,
+        "cursor": null,
+        "meta": {"filters": {
+            "taxon": query.taxon,
+            "kingdom": null,
+            "startDate": query.start_date,
+            "endDate": query.end_date,
+            "observer": query.observer,
+        }},
+    }))
+}
+
+async fn profile_feed(State(fake): Shared, Path(did): Path<String>) -> Json<Value> {
+    let world = fake.world.lock().unwrap();
+    let theirs: Vec<&Occurrence> = world.indexed.iter().filter(|o| o.observer == did).collect();
+    let mut species: Vec<&str> = theirs
+        .iter()
+        .map(|o| o.scientific_name())
+        .filter(|n| !n.is_empty())
+        .collect();
+    species.sort_unstable();
+    species.dedup();
+    Json(json!({
+        "profile": profile(&did),
+        "counts": {
+            "observations": theirs.len(),
+            "identifications": theirs.iter().filter(|o| o.identification.is_some()).count(),
+            "species": species.len(),
+        },
+        "occurrences": theirs.iter().map(|o| o.to_json()).collect::<Vec<_>>(),
+        "identifications": [],
+        "cursor": null,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BboxQuery {
+    min_lat: f64,
+    min_lng: f64,
+    max_lat: f64,
+    max_lng: f64,
+}
+
+async fn bbox(State(fake): Shared, Query(area): Query<BboxQuery>) -> Json<Value> {
+    let world = fake.world.lock().unwrap();
+    let occurrences: Vec<Value> = world
+        .indexed
+        .iter()
+        .filter(|o| {
+            (area.min_lat..=area.max_lat).contains(&o.latitude)
+                && (area.min_lng..=area.max_lng).contains(&o.longitude)
+        })
+        .map(Occurrence::to_json)
+        .collect();
+    Json(json!({
+        "meta": {
+            "bounds": {
+                "minLat": area.min_lat,
+                "minLng": area.min_lng,
+                "maxLat": area.max_lat,
+                "maxLng": area.max_lng,
+            },
+            "count": occurrences.len(),
+        },
+        "occurrences": occurrences,
+    }))
+}
+
+#[derive(Deserialize)]
+struct TaxaQuery {
+    q: String,
+}
+
+async fn taxa_search(Query(query): Query<TaxaQuery>) -> Json<Value> {
+    let q = query.q.trim().to_lowercase();
+    let results: Vec<Value> = TAXA
+        .iter()
+        .filter(|t| {
+            q.len() >= 2
+                && (t.scientific_name.to_lowercase().contains(&q)
+                    || t.common_name.to_lowercase().contains(&q))
+        })
+        .map(|t| {
+            json!({
+                "id": format!("gbif:{}", t.gbif_id),
+                "taxonId": format!("https://www.gbif.org/species/{}", t.gbif_id),
+                "scientificName": t.scientific_name,
+                "commonName": t.common_name,
+                "photoUrl": null,
+                "rank": t.rank,
+                "kingdom": t.kingdom,
+                "source": "gbif",
+            })
+        })
+        .collect();
+    Json(json!({ "results": results }))
+}
+
+/// The body of a create or update, after checking it against the spec.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Write {
+    uri: Option<String>,
+    latitude: f64,
+    longitude: f64,
+    coordinate_uncertainty_in_meters: Option<i64>,
+    event_date: Option<String>,
+    occurrence_remarks: Option<String>,
+    scientific_name: Option<String>,
+    taxon_rank: Option<String>,
+    kingdom: Option<String>,
+    taxon_id: Option<String>,
+}
+
+impl Write {
+    /// The identification it adds, if it names a taxon.
+    fn identification(&self) -> Option<Identification> {
+        let name = self.scientific_name.as_deref()?.trim();
+        (!name.is_empty()).then(|| Identification {
+            scientific_name: name.to_string(),
+            rank: self.taxon_rank.clone(),
+            kingdom: self.kingdom.clone(),
+            taxon_id: self.taxon_id.clone(),
+        })
+    }
+}
+
+/// Check a write's token and body, as the appview would.
+fn accept(
+    fake: &Fake,
+    method: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<Write, (StatusCode, String)> {
+    if !signed_in(headers) {
+        return Err((StatusCode::UNAUTHORIZED, "Not signed in".into()));
+    }
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")))?;
+    fake.contract
+        .check_request(method, "/api/occurrences", &value)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Request {e}")))?;
+    serde_json::from_value(value).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+fn saved(occurrence: &Occurrence) -> Json<Value> {
+    Json(json!({"success": true, "uri": occurrence.uri, "cid": occurrence.cid}))
+}
+
+async fn create(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Response {
+    let write = match accept(&fake, "post", &headers, &body) {
+        Ok(write) => write,
+        Err((status, message)) => return error(status, message),
+    };
+    let mut world = fake.world.lock().unwrap();
+    let cid = world.next_cid();
+    let occurrence = Occurrence {
+        uri: format!("at://{USER_DID}/{COLLECTION}/created{}", world.revisions),
+        cid,
+        observer: USER_DID,
+        identification: write.identification(),
+        created_at: "2026-11-16T12:00:00Z".into(),
+        event_date: write.event_date,
+        latitude: write.latitude,
+        longitude: write.longitude,
+        uncertainty_meters: write.coordinate_uncertainty_in_meters,
+        remarks: write.occurrence_remarks,
+    };
+    let response = saved(&occurrence);
+    world.save(occurrence);
+    response.into_response()
+}
+
+async fn update(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Response {
+    let write = match accept(&fake, "put", &headers, &body) {
+        Ok(write) => write,
+        Err((status, message)) => return error(status, message),
+    };
+    let mut world = fake.world.lock().unwrap();
+    let uri = write.uri.clone().unwrap_or_default();
+    let Some(existing) = world.latest(&uri).cloned() else {
+        return error(StatusCode::NOT_FOUND, "Occurrence not found");
+    };
+    if existing.observer != USER_DID {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Cannot edit another user's occurrence",
+        );
+    }
+    let cid = world.next_cid();
+    // Without a name the update adds no identification, so the ones the
+    // occurrence has stand.
+    let identification = write.identification().or(existing.identification.clone());
+    let occurrence = Occurrence {
+        cid,
+        identification,
+        event_date: write.event_date,
+        latitude: write.latitude,
+        longitude: write.longitude,
+        uncertainty_meters: write.coordinate_uncertainty_in_meters,
+        remarks: write.occurrence_remarks,
+        ..existing
+    };
+    let response = saved(&occurrence);
+    world.save(occurrence);
+    response.into_response()
+}
+
+async fn reset(State(fake): Shared, body: Bytes) -> Response {
+    let seed = if body.iter().all(u8::is_ascii_whitespace) {
+        Seed::sample()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(seed) => seed,
+            Err(e) => return error(StatusCode::BAD_REQUEST, format!("Invalid seed: {e}")),
+        }
+    };
+    *fake.world.lock().unwrap() = World::from_seed(seed);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn index(State(fake): Shared) -> StatusCode {
+    let mut world = fake.world.lock().unwrap();
+    for occurrence in std::mem::take(&mut world.held) {
+        world.index(occurrence);
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn state(State(fake): Shared) -> Json<Value> {
+    let world = fake.world.lock().unwrap();
+    Json(json!({
+        "holdIndexing": world.hold_indexing,
+        "indexed": world.indexed.iter().map(Occurrence::to_json).collect::<Vec<_>>(),
+        "held": world.held.iter().map(Occurrence::to_json).collect::<Vec<_>>(),
+    }))
+}
+
+#[cfg(test)]
+mod tests;

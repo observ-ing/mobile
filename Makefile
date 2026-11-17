@@ -31,10 +31,16 @@ IOS_DEVICES = xcrun devicectl list devices --json-output - 2>/dev/null \
 		and .properties.connection.state == "connected") \
 		| .properties.hardware.udid'
 
-.PHONY: test ios ios-install ios-device android android-install android-device
+# Maestro, from PATH or where its installer puts it. Its analytics are off.
+MAESTRO ?= $(or $(shell command -v maestro),$(HOME)/.maestro/bin/maestro)
+export MAESTRO_CLI_NO_ANALYTICS = 1
+export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED = true
+
+.PHONY: test ios ios-install ios-device android android-install android-device \
+	fake-appview openapi e2e-android e2e-ios
 
 test:
-	cargo test --package shared
+	cargo test --package shared --package fake-appview
 
 # Swift types, the Rust library as a Swift package, and the Xcode project.
 ios:
@@ -92,3 +98,33 @@ android-device:
 		END { exit !found }' \
 		|| { echo "No Android device$${ANDROID_SERIAL:+ $$ANDROID_SERIAL} is connected." \
 			"Plug one in with USB debugging on, or start an emulator." >&2; exit 1; }
+
+# The fake appview the end-to-end tests run against, on 127.0.0.1:8787, for
+# looking around signed in. Launch a debug build with the arguments in
+# e2e/subflows/launch-signed-in.yaml to use it.
+fake-appview:
+	cargo run --package fake-appview
+
+# Refresh the appview's OpenAPI spec that the fake is checked against. The
+# vendored one stays unless the new one downloads and parses.
+openapi:
+	@set -e; \
+	spec=$$(curl -fsS $(or $(OBSERVING_URL),https://observ.ing)/api/openapi.json); \
+	printf '%s\n' "$$spec" | jq -e . > fake-appview/openapi.json.tmp \
+		|| { rm -f fake-appview/openapi.json.tmp; exit 1; }; \
+	mv fake-appview/openapi.json.tmp fake-appview/openapi.json
+
+# End-to-end flows in e2e/ against the fake appview, on the connected Android
+# device or emulator (ANDROID_SERIAL picks one). They wipe the app's data.
+e2e-android: android-install
+	$(ADB) reverse tcp:8787 tcp:8787
+	e2e/run.sh $(MAESTRO) test --platform android --udid "$$($(ADB) get-serialno)" e2e
+
+# The same on the "Observing E2E" simulator, created if there isn't one.
+e2e-ios: ios
+	@set -e; \
+	udid=$$(e2e/ios-simulator.sh); \
+	xcodebuild -project ios/Observing.xcodeproj -scheme Observing -configuration Debug \
+		-destination "id=$$udid" -derivedDataPath ios/build -quiet build; \
+	xcrun simctl install "$$udid" ios/build/Build/Products/Debug-iphonesimulator/Observing.app; \
+	e2e/run.sh $(MAESTRO) test --platform ios --udid "$$udid" e2e

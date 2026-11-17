@@ -65,8 +65,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
 
-/** The observ.ing server, from the `observingUrl` Gradle property. */
-const val BASE_URL = BuildConfig.OBSERVING_URL
+/**
+ * The observ.ing server, from the `observingUrl` Gradle property unless a
+ * debug launch named another.
+ */
+val BASE_URL: String
+    get() = LaunchArguments.url ?: BuildConfig.OBSERVING_URL
 
 /**
  * The response body, empty if there is none. For an error status with no
@@ -105,9 +109,15 @@ class Core(application: Application) {
 
     init {
         val connectivity = application.getSystemService(ConnectivityManager::class.java)
+        // A launch that names a server brings its own session, if any; the
+        // saved token is for the configured server.
+        val token = LaunchArguments.token
+            ?: preferences.getString(TOKEN, null)?.takeIf { LaunchArguments.url == null }
         update(
             Event.Started(
-                preferences.getString(TOKEN, null), connectivity.activeNetwork != null, BASE_URL,
+                token,
+                connectivity.activeNetwork != null,
+                BASE_URL,
             ),
         )
         // Registered for as long as the process lives, like the core itself.
@@ -135,8 +145,11 @@ class Core(application: Application) {
                 val wasSignedIn = view.signedIn
                 view = ViewModel.bincodeDeserialize(ffi.view())
                 // The core signs out by itself when the server rejects the
-                // token, so a stored one would only be rejected again.
-                if (wasSignedIn && !view.signedIn) preferences.edit().remove(TOKEN).apply()
+                // token, so a stored one would only be rejected again. A
+                // token from the launch is the one rejected, not the stored one.
+                if (wasSignedIn && !view.signedIn && LaunchArguments.token == null) {
+                    preferences.edit().remove(TOKEN).apply()
+                }
             }
             is Effect.Http -> resolveAsync(request) { http(effect.value).bincodeSerialize() }
             is Effect.KeyValue -> resolveAsync(request, storageDispatcher) {

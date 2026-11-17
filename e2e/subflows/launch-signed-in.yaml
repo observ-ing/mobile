@@ -1,0 +1,9 @@
+# Start the app from nothing, signed in to the fake appview. clearState wipes
+# the app's data on the device, drafts included.
+appId: ing.observ.app
+---
+- launchApp:
+    clearState: true
+    arguments:
+      observingUrl: http://127.0.0.1:8787
+      observingToken: fake-token

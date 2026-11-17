@@ -1,0 +1,16 @@
+# From a draft's editor, search for NAME and pick RESULT.
+appId: ing.observ.app
+---
+- tapOn: Species
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Name
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Species name
+- inputText: ${NAME}
+- tapOn: ${RESULT}

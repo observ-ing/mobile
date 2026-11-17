@@ -1,0 +1,3 @@
+# Maestro workspace: `maestro test e2e` runs every flow in flows/.
+flows:
+  - "flows/*"
