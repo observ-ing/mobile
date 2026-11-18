@@ -1,8 +1,12 @@
 # Observ.ing mobile
 
-iOS and Android apps for [observ.ing](https://observ.ing). The two apps share
-one Rust core built with [Crux](https://redbadger.github.io/crux/); each has
-its own native UI (SwiftUI, Jetpack Compose with Material 3).
+Potential iOS and Android apps for [observ.ing](https://observ.ing). The two
+apps share one Rust core built
+with [Crux](https://redbadger.github.io/crux/); each has its own native
+UI (SwiftUI, Jetpack Compose with Material 3).
+
+This may be superceded by [Exact](https://github.com/expo/exact)-based work in
+https://github.com/observ-ing/core, but I figured I'd share what I've got.
 
 ## Layout
 
