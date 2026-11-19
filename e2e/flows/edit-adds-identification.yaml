@@ -17,7 +17,7 @@ name: An edit's new identification shows before the server indexes it
     env:
       NAME: quercus agri
       RESULT: Coast Live Oak
-- tapOn: Save
+- tapOn: Upload
 # iOS returns to the detail screen, Android to Explore.
 - runFlow:
     when:

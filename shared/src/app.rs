@@ -123,6 +123,9 @@ pub enum Event {
     SubmitDraft {
         id: String,
     },
+    /// Queue every saved draft that can be sent. Ones the server rejected
+    /// are left for the user to fix and submit one by one.
+    SubmitSaved,
     DeleteDraft {
         id: String,
     },
@@ -753,6 +756,15 @@ impl App for Observing {
                     return Command::done();
                 }
                 draft.status = DraftStatus::Queued;
+                let sync = model.sync();
+                Command::all([sync, model.persist_drafts(), render()])
+            }
+            Event::SubmitSaved => {
+                for draft in &mut model.drafts {
+                    if draft.status == DraftStatus::Editing && draft.can_submit() {
+                        draft.status = DraftStatus::Queued;
+                    }
+                }
                 let sync = model.sync();
                 Command::all([sync, model.persist_drafts(), render()])
             }

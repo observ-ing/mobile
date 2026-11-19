@@ -454,6 +454,59 @@ fn a_draft_submitted_offline_waits_then_uploads_when_back_online() {
 }
 
 #[test]
+fn submitting_saved_drafts_queues_those_that_can_be_sent() {
+    let mut shell = started(Some("tok"), false);
+    shell.answer_storage();
+    new_located_draft(&mut shell, "saved");
+    shell.send(Event::NewDraft {
+        id: "unlocated".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![photo("u.jpg")],
+        use_device_location: false,
+    });
+    new_located_draft(&mut shell, "rejected");
+    shell.send(Event::ConnectivityChanged { online: true });
+    shell.send(Event::SubmitDraft {
+        id: "rejected".into(),
+    });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 400,
+            body: r#"{"error":"Invalid latitude"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    shell.send(Event::ConnectivityChanged { online: false });
+
+    shell.send(Event::SubmitSaved);
+    let statuses: Vec<_> = shell
+        .view()
+        .drafts
+        .iter()
+        .map(|d| (d.id.clone(), d.status.clone()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("saved".to_string(), DraftStatus::Queued),
+            ("unlocated".to_string(), DraftStatus::Editing),
+            (
+                "rejected".to_string(),
+                DraftStatus::Failed("Invalid latitude".into())
+            ),
+        ]
+    );
+
+    shell.send(Event::ConnectivityChanged { online: true });
+    let upload = shell.take_upload().expect("the queued draft uploads");
+    let FileOperation::Submit { photo_paths, .. } = &upload.operation else {
+        panic!()
+    };
+    assert_eq!(photo_paths, &vec!["saved.jpg".to_string()]);
+}
+
+#[test]
 fn queued_drafts_upload_one_at_a_time() {
     let mut shell = signed_in();
     new_located_draft(&mut shell, "d1");

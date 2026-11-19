@@ -9,36 +9,48 @@ struct QueueView: View {
     @Environment(Core.self) private var core
     @Environment(\.dismiss) private var dismiss
 
-    private var waiting: Int {
-        core.view.drafts.filter { $0.status == .queued || $0.status == .uploading }.count
+    /// Ones that upload on their own.
+    private var willUpload: [DraftView] {
+        core.view.drafts.filter { $0.status == .queued || $0.status == .uploading }
+    }
+
+    /// Ones that wait for the user to upload them.
+    private var saved: [DraftView] {
+        core.view.drafts.filter { $0.status != .queued && $0.status != .uploading }
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    ForEach(core.view.drafts, id: \.id) { draft in
-                        NavigationLink(value: DraftRoute(id: draft.id)) {
-                            DraftRow(draft: draft)
+                if !willUpload.isEmpty {
+                    Section {
+                        rows(willUpload)
+                        // Uploads start on their own; this retries when none is under way.
+                        if core.view.online && core.view.signedIn
+                            && !willUpload.contains(where: { $0.status == .uploading }) {
+                            Button("Try Uploading Now", systemImage: "arrow.clockwise") {
+                                core.update(.syncNow)
+                            }
                         }
+                    } header: {
+                        Text("Will Upload")
+                    } footer: {
+                        Text(uploadHint)
                     }
-                    .onDelete { offsets in
-                        for index in offsets {
-                            core.update(.deleteDraft(id: core.view.drafts[index].id))
-                        }
-                    }
-                } header: {
-                    Text("On This Device")
-                } footer: {
-                    Text(waiting > 0
-                        ? uploadHint
-                        : "These stay on this device until you upload them.")
                 }
-                Section {
-                    Button("Try Uploading Now", systemImage: "arrow.clockwise") {
-                        core.update(.syncNow)
+                if !saved.isEmpty {
+                    Section {
+                        rows(saved)
+                        if saved.contains(where: { $0.status == .editing && $0.canSubmit }) {
+                            Button("Upload All", systemImage: "arrow.up.circle") {
+                                core.update(.submitSaved)
+                            }
+                        }
+                    } header: {
+                        Text("Saved")
+                    } footer: {
+                        Text("These stay on this device until you upload them.")
                     }
-                    .disabled(waiting == 0 || !core.view.online || !core.view.signedIn)
                 }
             }
             .navigationTitle("Upload Queue")
@@ -56,26 +68,34 @@ struct QueueView: View {
         }
     }
 
+    private func rows(_ drafts: [DraftView]) -> some View {
+        ForEach(drafts, id: \.id) { draft in
+            NavigationLink(value: DraftRoute(id: draft.id)) {
+                DraftRow(draft: draft)
+            }
+        }
+        .onDelete { offsets in
+            for index in offsets {
+                core.update(.deleteDraft(id: drafts[index].id))
+            }
+        }
+    }
+
     private var uploadHint: String {
-        if !core.view.online { return "\(waiting) will upload when you're back online." }
-        if !core.view.signedIn { return "\(waiting) will upload after you sign in." }
-        return "Uploading \(waiting)."
+        if !core.view.online { return "These will upload when you're back online." }
+        if !core.view.signedIn { return "These will upload after you sign in." }
+        return "Uploading \(willUpload.count)."
     }
 }
 
-/// A new observation's editor, shown as a sheet over Explore.
+/// A new observation's editor, shown as a sheet over Explore. The editor's
+/// Save closes it.
 struct DraftSheet: View {
-    @Environment(\.dismiss) private var dismiss
     let id: String
 
     var body: some View {
         NavigationStack {
             DraftEditor(id: id)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close", systemImage: "xmark") { dismiss() }
-                    }
-                }
         }
     }
 }
@@ -116,7 +136,7 @@ struct DraftRow: View {
     @ViewBuilder private var statusLabel: some View {
         switch draft.status {
         case .editing:
-            Label(draft.isEdit ? "Unsaved changes" : "Draft", systemImage: "pencil")
+            Label(draft.isEdit ? "Changes not uploaded" : "Not uploaded", systemImage: "pencil")
                 .foregroundStyle(.secondary)
         case .queued:
             Label("Waiting to upload", systemImage: "clock").foregroundStyle(.secondary)
@@ -251,8 +271,14 @@ struct DraftEditor: View {
         .navigationTitle(draft.isEdit ? "Edit Observation" : "New Observation")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // Every change is already kept on the device, so saving is just
+            // leaving without queueing the draft for upload.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Save") { dismiss() }
+                    .disabled(draft.status == .uploading)
+            }
             ToolbarItem(placement: .confirmationAction) {
-                Button(draft.isEdit ? "Save" : "Upload") {
+                Button("Upload") {
                     core.update(.submitDraft(id: id))
                     dismiss()
                 }

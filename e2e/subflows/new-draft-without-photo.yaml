@@ -1,0 +1,21 @@
+# From Explore, start a new observation with no photo and open its editor.
+appId: ing.observ.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - setPermissions:
+          permissions:
+            location: inuse
+      - tapOn: Add Observation
+      - tapOn: No Photo
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - setPermissions:
+          permissions:
+            location: allow
+      - tapOn: Add observation
+      - tapOn: No photo

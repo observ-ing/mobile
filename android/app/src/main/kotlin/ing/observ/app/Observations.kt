@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.AlertDialog
@@ -42,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -49,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -146,45 +150,107 @@ fun rememberPhotoSources(core: Core, onPhotos: (List<NewPhoto>, fromCamera: Bool
 fun QueueSheet(core: Core, navigation: NavHostController, onDismiss: () -> Unit) {
     val view = core.view
     LaunchedEffect(view.drafts.isEmpty()) { if (view.drafts.isEmpty()) onDismiss() }
-    val waiting = view.drafts.count {
+    // Ones that upload on their own, and ones that wait for the user.
+    val (willUpload, saved) = view.drafts.partition {
         it.status is DraftStatus.Queued || it.status is DraftStatus.Uploading
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val canUploadSaved = saved.any { it.status is DraftStatus.Editing && it.canSubmit }
+    // Fully open, so the section actions at the bottom are in view.
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Text(
             "Upload queue",
-            Modifier.padding(horizontal = 24.dp),
+            Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp),
             style = MaterialTheme.typography.titleLarge,
         )
-        LazyColumn(Modifier.weight(1f, fill = false)) {
-            items(view.drafts, key = { it.id }) { draft ->
-                DraftItem(
-                    core, draft,
-                    Modifier.clickable {
-                        onDismiss()
-                        navigation.openDraft(draft.id)
+        LazyColumn(
+            Modifier.weight(1f, fill = false),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            fun section(
+                title: String,
+                drafts: List<DraftView>,
+                footer: String,
+                action: (@Composable () -> Unit)?,
+            ) {
+                item(key = title) {
+                    Text(
+                        title,
+                        Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                items(drafts, key = { it.id }) { draft ->
+                    DraftItem(
+                        core, draft,
+                        Modifier.clickable {
+                            onDismiss()
+                            navigation.openDraft(draft.id)
+                        },
+                    )
+                }
+                item(key = "$title footer") {
+                    Text(
+                        footer,
+                        Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (action != null) {
+                    item(key = "$title action") {
+                        Box(
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) { action() }
+                    }
+                }
+            }
+            if (willUpload.isNotEmpty()) {
+                section(
+                    "Will upload",
+                    willUpload,
+                    when {
+                        !view.online -> "These will upload when you're back online."
+                        !view.signedIn -> "These will upload after you sign in."
+                        else -> "Uploading ${willUpload.size}."
+                    },
+                    // Uploads start on their own; this retries when none is under way.
+                    if (
+                        view.online && view.signedIn &&
+                            willUpload.none { it.status is DraftStatus.Uploading }
+                    ) {
+                        {
+                            OutlinedButton(onClick = { core.update(Event.SyncNow) }) {
+                                Icon(Icons.Filled.Refresh, null)
+                                Text("Try uploading now", Modifier.padding(start = 8.dp))
+                            }
+                        }
+                    } else {
+                        null
                     },
                 )
             }
-        }
-        Text(
-            when {
-                waiting == 0 -> "These stay on this device until you upload them."
-                !view.online -> "$waiting will upload when you're back online."
-                !view.signedIn -> "$waiting will upload after you sign in."
-                else -> "Uploading $waiting."
-            },
-            Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(
-            onClick = { core.update(Event.SyncNow) },
-            enabled = waiting > 0 && view.online && view.signedIn,
-            modifier = Modifier.align(Alignment.End).padding(horizontal = 24.dp)
-                .padding(bottom = 24.dp),
-        ) {
-            Icon(Icons.Filled.Refresh, null)
-            Text("Try uploading now", Modifier.padding(start = 8.dp))
+            if (saved.isNotEmpty()) {
+                section(
+                    "Saved",
+                    saved,
+                    "These stay on this device until you upload them.",
+                    if (canUploadSaved) {
+                        {
+                            Button(onClick = { core.update(Event.SubmitSaved) }) {
+                                Icon(Icons.Filled.Upload, null)
+                                Text("Upload all", Modifier.padding(start = 8.dp))
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
         }
     }
 }
@@ -208,7 +274,8 @@ private fun DraftItem(core: Core, draft: DraftView, modifier: Modifier) {
                 Dates.display(draft.eventDate)?.let { Text(it) }
                 Text(
                     when (status) {
-                        is DraftStatus.Editing -> if (draft.isEdit) "Unsaved changes" else "Draft"
+                        is DraftStatus.Editing ->
+                            if (draft.isEdit) "Changes not uploaded" else "Not uploaded"
                         is DraftStatus.Queued -> "Waiting to upload"
                         is DraftStatus.Uploading -> "Uploading"
                         is DraftStatus.Failed -> status.value
@@ -256,13 +323,20 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
                     }
                 },
                 actions = {
+                    // Every change is already kept on the device, so saving
+                    // is just leaving without queueing the draft for upload.
                     TextButton(
+                        enabled = !uploading,
+                        onClick = { navigation.popBackStack() },
+                    ) { Text("Save") }
+                    Button(
                         enabled = draft.canSubmit && !uploading,
                         onClick = {
                             core.update(Event.SubmitDraft(id))
                             navigation.popBackStack()
                         },
-                    ) { Text(if (draft.isEdit) "Save" else "Upload") }
+                        modifier = Modifier.padding(end = 8.dp),
+                    ) { Text("Upload") }
                 },
             )
         },
