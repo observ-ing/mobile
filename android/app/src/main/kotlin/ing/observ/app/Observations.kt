@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
@@ -272,21 +274,29 @@ private fun DraftItem(core: Core, draft: DraftView, modifier: Modifier) {
         supportingContent = {
             Column {
                 Dates.display(draft.eventDate)?.let { Text(it) }
-                Text(
-                    when (status) {
-                        is DraftStatus.Editing ->
-                            if (draft.isEdit) "Changes not uploaded" else "Not uploaded"
-                        is DraftStatus.Queued -> "Waiting to upload"
-                        is DraftStatus.Uploading -> "Uploading"
-                        is DraftStatus.Failed -> status.value
-                    },
-                    color = if (status is DraftStatus.Failed) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        Color.Unspecified
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (status is DraftStatus.Uploading) {
+                        CircularProgressIndicator(
+                            Modifier.padding(end = 6.dp).size(12.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                    Text(
+                        when (status) {
+                            is DraftStatus.Editing ->
+                                if (draft.isEdit) "Changes not uploaded" else "Not uploaded"
+                            is DraftStatus.Queued -> "Waiting to upload"
+                            is DraftStatus.Uploading -> "Uploading"
+                            is DraftStatus.Failed -> status.value
+                        },
+                        color = if (status is DraftStatus.Failed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            Color.Unspecified
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         },
     )

@@ -133,15 +133,24 @@ struct DraftRow: View {
         }
     }
 
+    // A Label in a list sets its icon in a wide column, so some statuses
+    // use an HStack to keep the icon next to the text.
     @ViewBuilder private var statusLabel: some View {
         switch draft.status {
         case .editing:
-            Label(draft.isEdit ? "Changes not uploaded" : "Not uploaded", systemImage: "pencil")
-                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Image(systemName: "pencil")
+                Text(draft.isEdit ? "Changes not uploaded" : "Not uploaded")
+            }
+            .foregroundStyle(.secondary)
         case .queued:
             Label("Waiting to upload", systemImage: "clock").foregroundStyle(.secondary)
         case .uploading:
-            Label("Uploading", systemImage: "arrow.up.circle").foregroundStyle(.tint)
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("Uploading")
+            }
+            .foregroundStyle(.tint)
         case let .failed(reason):
             Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
         }
