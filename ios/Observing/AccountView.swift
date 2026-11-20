@@ -11,6 +11,9 @@ struct AccountView: View {
     @State private var error: String?
     @State private var starting = false
 
+    /// Where bugs and ideas for the app are reported.
+    private static let newIssueURL = URL(string: "https://github.com/observ-ing/mobile/issues/new")!
+
     /// Explore's grid size. Pinching the grid changes the same setting.
     private var gridSize: Binding<GridSize> {
         Binding(
@@ -72,6 +75,13 @@ struct AccountView: View {
                 Section {
                     LabeledContent("Connection", value: core.view.online ? "Online" : "Offline")
                     LabeledContent("Not yet uploaded", value: "\(core.view.drafts.count)")
+                }
+                Section {
+                    Link(destination: Self.newIssueURL) {
+                        Label("Report a Bug or Idea", systemImage: "ladybug")
+                    }
+                } footer: {
+                    Text("Opens a new issue on GitHub.")
                 }
             }
             .navigationTitle("Account")

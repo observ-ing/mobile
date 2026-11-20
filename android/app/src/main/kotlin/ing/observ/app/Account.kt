@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuGroup
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -168,6 +171,14 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
                 overlineContent = { Text("Not yet uploaded") },
                 headlineContent = { Text("${view.drafts.size}") },
             )
+            val links = LocalUriHandler.current
+            ListItem(
+                headlineContent = { Text("Report a bug or idea") },
+                supportingContent = { Text("Opens a new issue on GitHub.") },
+                leadingContent = { Icon(Icons.Outlined.BugReport, null) },
+                trailingContent = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                modifier = Modifier.clickable { links.openUri(NEW_ISSUE_URL) },
+            )
         }
     }
     authorizeUrl?.let { url ->
@@ -181,6 +192,9 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
         )
     }
 }
+
+/** Where bugs and ideas for the app are reported. */
+private const val NEW_ISSUE_URL = "https://github.com/observ-ing/mobile/issues/new"
 
 /**
  * Explore's grid size, as a list item that opens a menu of the sizes, the

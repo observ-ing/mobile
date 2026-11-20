@@ -1,0 +1,12 @@
+# Account offers a way to report a bug or an idea, which opens a new issue
+# on GitHub. Opening it would leave the app, so this only checks it's there.
+appId: ing.observ.app
+name: Account links to reporting a bug
+---
+- runScript:
+    file: ../scripts/reset.js
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Account
+- scrollUntilVisible:
+    element: Report a [Bb]ug or [Ii]dea
+- assertVisible: Report a [Bb]ug or [Ii]dea
