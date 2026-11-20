@@ -1,16 +1,17 @@
-# On Android, Upload stays available before an observation has a location,
-# and tapping it points to the missing location instead of uploading.
+# Upload stays available before an observation has a location, and tapping
+# it points to the missing location instead of uploading.
 appId: ing.observ.app
 name: Upload without a location points to the location
 ---
+- runScript:
+    file: ../scripts/reset.js
+# As launch-signed-in.yaml does, but without location, which Android can't
+# take away from a running app without stopping it. The platforms name the
+# refusal differently.
 - runFlow:
     when:
       platform: Android
     commands:
-      - runScript:
-          file: ../scripts/reset.js
-      # As launch-signed-in.yaml does, but without location, which Android
-      # can't take away from a running app without stopping it.
       - launchApp:
           clearState: true
           permissions:
@@ -18,13 +19,36 @@ name: Upload without a location points to the location
           arguments:
             observingUrl: http://127.0.0.1:8787
             observingToken: fake-token
-      - tapOn: Add observation
-      - tapOn: No photo
-      # The editor asks for the location; turn it down.
-      - tapOn: Don.t allow
-      - assertVisible:
-          text: Upload
-          enabled: true
-      - tapOn: Upload
-      - assertVisible: New observation
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - launchApp:
+          clearState: true
+          permissions:
+            location: never
+          arguments:
+            observingUrl: http://127.0.0.1:8787
+            observingToken: fake-token
+- tapOn: Add [Oo]bservation
+- tapOn: No [Pp]hoto
+# Android's editor asks for the location; turn it down.
+- tapOn:
+    text: Don.t [Aa]llow
+    optional: true
+- assertVisible:
+    text: Upload
+    enabled: true
+- tapOn: Upload
+- assertVisible: New [Oo]bservation
+# Android says so in a snackbar; iOS shows the location's footer in red.
+- runFlow:
+    when:
+      platform: Android
+    commands:
       - assertVisible: Add a location to upload this observation\.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible: An observation needs a location before it can be uploaded\.

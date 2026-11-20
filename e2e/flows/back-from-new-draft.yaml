@@ -7,13 +7,8 @@ name: Leaving a new observation without saving deletes it
     file: ../scripts/reset.js
 - runFlow: ../subflows/launch-signed-in.yaml
 - runFlow: ../subflows/new-draft-without-photo.yaml
-# On Android, closing already deletes a new observation, so there's no
-# separate Delete.
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - assertNotVisible: Delete draft
+# Closing already deletes a new observation, so there's no separate Delete.
+- assertNotVisible: Delete [Dd]raft
 - runFlow: ../subflows/leave-new-draft.yaml
 - assertVisible: Delete this draft and its photos\?
 - tapOn: Cancel

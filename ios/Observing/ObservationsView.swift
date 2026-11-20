@@ -187,6 +187,9 @@ struct DraftEditor: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var confirmDelete = false
     @State private var confirmDeleteOccurrence = false
+    /// Set once Upload was tapped without a location, to point at it.
+    @State private var locationWanted = false
+    @FocusState private var writingNotes: Bool
 
     private var draft: DraftView? { core.view.drafts.first { $0.id == id } }
 
@@ -204,6 +207,183 @@ struct DraftEditor: View {
     }
 
     private func form(_ draft: DraftView) -> some View {
+        ScrollViewReader { scroller in
+            // Save and Upload stay at the bottom, within reach of a thumb, and
+            // ride above the keyboard, so typing a note and saving needs no
+            // reach to the top or closing the keyboard. The fields scroll
+            // above them rather than under them, so the buttons never cover
+            // the note being typed or the last row.
+            VStack(spacing: 0) {
+                fields(draft)
+                    // The form scrolls only the cursor's line into view, which
+                    // can leave the notes field half under the buttons. Once
+                    // the keyboard is up, show all of it, with its label too
+                    // where there's room.
+                    .onChange(of: writingNotes) {
+                        guard writingNotes else { return }
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(350))
+                            withAnimation {
+                                scroller.scrollTo(Self.notesRow, anchor: .bottom)
+                            }
+                        }
+                    }
+                actions(draft, scroller: scroller)
+            }
+            .background(Color(.systemGroupedBackground))
+        }
+        .navigationTitle(draft.isEdit ? "Edit Observation" : "New Observation")
+        .navigationBarTitleDisplayMode(.inline)
+        // Swiping the sheet away, or back, would leave without asking.
+        .interactiveDismissDisabled(unsaved)
+        .navigationBarBackButtonHidden(unsaved)
+        .toolbar {
+            if unsaved {
+                // A new observation is a sheet, so it's cancelled; an edit is
+                // pushed, so it has a back button.
+                ToolbarItem(placement: draft.isEdit ? .topBarLeading : .cancellationAction) {
+                    if draft.isEdit {
+                        Button("Back", systemImage: "chevron.backward") { discard(draft) }
+                    } else {
+                        Button("Cancel", systemImage: "xmark") { discard(draft) }
+                    }
+                }
+            }
+            // Up here, away from Save and Upload, where it's harder to tap by
+            // accident. A new observation's Cancel already deletes it, so it
+            // has none.
+            if !(unsaved && !draft.isEdit) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(draft.isEdit ? "Delete" : "Delete Draft", systemImage: "trash") {
+                        if draft.isEdit {
+                            confirmDeleteOccurrence = true
+                        } else {
+                            confirmDelete = true
+                        }
+                    }
+                    .disabled(draft.status == .uploading)
+                }
+            }
+        }
+        // Alerts rather than confirmation dialogs, which iOS 26 shows as a
+        // popover pointing at the view they're attached to.
+        .alert(
+            draft.isEdit ? "Discard your changes?" : "Delete this draft and its photos?",
+            isPresented: $confirmDelete
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button(draft.isEdit ? "Discard Changes" : "Delete Draft", role: .destructive) {
+                core.update(.deleteDraft(id: id))
+                dismiss()
+            }
+        }
+        .alert(
+            "Delete this observation from observ.ing?",
+            isPresented: $confirmDeleteOccurrence
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Observation", role: .destructive) {
+                core.update(.deleteOccurrence(id: id))
+                dismiss()
+            }
+        } message: {
+            Text("Changes made here are discarded. If you're offline, it's deleted once "
+                + "you're back online.")
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { data in
+                if let photo = core.photos.save(data) {
+                    core.update(.addPhotos(id: id, photos: [photo]))
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .photosPicker(
+            isPresented: $showPicker, selection: $picked, maxSelectionCount: 10, matching: .images
+        )
+        .onChange(of: picked) {
+            guard !picked.isEmpty else { return }
+            let items = picked
+            picked = []
+            Task {
+                let photos = await core.photos.importItems(items)
+                if !photos.isEmpty { core.update(.addPhotos(id: id, photos: photos)) }
+            }
+        }
+        .onAppear {
+            if !loaded {
+                remarks = draft.remarks
+                loaded = true
+            }
+        }
+    }
+
+    /// Save, Upload, and Discard where it applies, floating at the bottom
+    /// trailing corner. Save is the usual way out, so it's the prominent one.
+    private func actions(_ draft: DraftView, scroller: ScrollViewProxy) -> some View {
+        // Three labeled buttons don't always fit across a phone, so Discard,
+        // then Upload, give up their titles first, keeping them for
+        // VoiceOver. Save always keeps its title.
+        ViewThatFits(in: .horizontal) {
+            actionRow(draft, scroller: scroller, iconOnly: [])
+            actionRow(draft, scroller: scroller, iconOnly: [.discard])
+            actionRow(draft, scroller: scroller, iconOnly: [.discard, .upload])
+        }
+        .lineLimit(1)
+        .disabled(draft.status == .uploading)
+        // Space above, so the fields don't run flush into the buttons.
+        .padding(.top, 12)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private enum Action { case discard, upload }
+
+    private func actionRow(
+        _ draft: DraftView, scroller: ScrollViewProxy, iconOnly: Set<Action>
+    ) -> some View {
+        HStack(spacing: 8) {
+            // Leaving an edit pushed from the detail screen already discards
+            // it, but one reopened from the queue was saved, so leaving
+            // keeps it.
+            if draft.isEdit && !unsaved {
+                Button { discard(draft) } label: {
+                    Label("Discard", systemImage: "arrow.uturn.backward")
+                        .labelStyle(titled: !iconOnly.contains(.discard))
+                }
+                .floatingAction()
+            }
+            // Upload stays available without a location, so tapping it can
+            // say what's missing rather than leaving the button to look
+            // broken.
+            Button {
+                if draft.canSubmit {
+                    core.update(.submitDraft(id: id))
+                    dismiss()
+                } else {
+                    locationWanted = true
+                    withAnimation { scroller.scrollTo(Self.locationRow, anchor: .center) }
+                }
+            } label: {
+                Label("Upload", systemImage: "arrow.up")
+                    .labelStyle(titled: !iconOnly.contains(.upload))
+            }
+            .floatingAction()
+            // Every change is already kept on the device, so saving is just
+            // leaving without queueing the draft for upload.
+            Button { dismiss() } label: {
+                Label("Save", systemImage: "checkmark").labelStyle(.titleAndIcon)
+            }
+            .floatingAction(prominent: true)
+        }
+        .fixedSize()
+    }
+
+    private static let locationRow = "location"
+    private static let notesRow = "notes"
+
+    private func fields(_ draft: DraftView) -> some View {
         Form {
             Section {
                 ScrollView(.horizontal) {
@@ -271,17 +451,23 @@ struct DraftEditor: View {
                         }
                     }
                 }
+                .id(Self.locationRow)
                 Button("Use Current Location", systemImage: "location") {
                     core.update(.useDeviceLocation(id: id))
                 }
             } footer: {
                 if !draft.canSubmit {
                     Text("An observation needs a location before it can be uploaded.")
+                        .foregroundStyle(
+                            locationWanted ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
+                        )
                 }
             }
             Section("Notes") {
                 TextField("What did you notice?", text: $remarks, axis: .vertical)
                     .lineLimit(3...)
+                    .focused($writingNotes)
+                    .id(Self.notesRow)
                     .onChange(of: remarks) {
                         if remarks != draft.remarks {
                             core.update(.setRemarks(id: id, remarks: remarks))
@@ -293,132 +479,8 @@ struct DraftEditor: View {
                     Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
             }
-            // Side by side on the form's background rather than in a card,
-            // and both below Save and Upload. Discarding an edit leaves the
-            // observation as it was, so it's the safer choice and gets a
-            // background; deleting is rarer and stays muted. Red is kept for
-            // the confirmation, where the deleting actually happens.
-            Section {
-                HStack(spacing: 12) {
-                    if draft.isEdit {
-                        Button {
-                            discard(draft)
-                        } label: {
-                            Label("Discard Changes", systemImage: "arrow.uturn.backward")
-                                // Inside a button, .primary would be the tint's.
-                                .foregroundStyle(Color.primary)
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.gray)
-                    }
-                    Button {
-                        if draft.isEdit { confirmDeleteOccurrence = true } else { confirmDelete = true }
-                    } label: {
-                        Label(draft.isEdit ? "Delete" : "Delete Draft", systemImage: "trash")
-                            .foregroundStyle(Color.secondary)
-                            .frame(minHeight: 36)
-                            // A new draft's is the only button, so it fills the row.
-                            .frame(maxWidth: draft.isEdit ? nil : .infinity)
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
         }
         .disabled(draft.status == .uploading)
-        .navigationTitle(draft.isEdit ? "Edit Observation" : "New Observation")
-        .navigationBarTitleDisplayMode(.inline)
-        // Swiping the sheet away, or back, would leave without asking.
-        .interactiveDismissDisabled(unsaved)
-        .navigationBarBackButtonHidden(unsaved)
-        .toolbar {
-            if unsaved {
-                // A new observation is a sheet, so it's cancelled; an edit is
-                // pushed, so it has a back button.
-                ToolbarItem(placement: draft.isEdit ? .topBarLeading : .cancellationAction) {
-                    if draft.isEdit {
-                        Button("Back", systemImage: "chevron.backward") { discard(draft) }
-                    } else {
-                        Button("Cancel", systemImage: "xmark") { discard(draft) }
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    core.update(.submitDraft(id: id))
-                    dismiss()
-                } label: {
-                    // The toolbar shows only the icon, with the title for VoiceOver.
-                    Label("Upload", systemImage: "arrow.up")
-                }
-                .disabled(!draft.canSubmit || draft.status == .uploading)
-            }
-            // Every change is already kept on the device, so saving is just
-            // leaving without queueing the draft for upload. It's the usual
-            // way out, so it's the prominent one.
-            ToolbarItem(placement: .confirmationAction) {
-                Button { dismiss() } label: {
-                    Label("Save", systemImage: "checkmark")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(draft.status == .uploading)
-            }
-        }
-        // Alerts rather than confirmation dialogs, which iOS 26 shows as a
-        // popover pointing at the view they're attached to.
-        .alert(
-            draft.isEdit ? "Discard your changes?" : "Delete this draft and its photos?",
-            isPresented: $confirmDelete
-        ) {
-            Button("Cancel", role: .cancel) {}
-            Button(draft.isEdit ? "Discard Changes" : "Delete Draft", role: .destructive) {
-                core.update(.deleteDraft(id: id))
-                dismiss()
-            }
-        }
-        .alert(
-            "Delete this observation from observ.ing?",
-            isPresented: $confirmDeleteOccurrence
-        ) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete Observation", role: .destructive) {
-                core.update(.deleteOccurrence(id: id))
-                dismiss()
-            }
-        } message: {
-            Text("Changes made here are discarded. If you're offline, it's deleted once "
-                + "you're back online.")
-        }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { data in
-                if let photo = core.photos.save(data) {
-                    core.update(.addPhotos(id: id, photos: [photo]))
-                }
-            }
-            .ignoresSafeArea()
-        }
-        .photosPicker(
-            isPresented: $showPicker, selection: $picked, maxSelectionCount: 10, matching: .images
-        )
-        .onChange(of: picked) {
-            guard !picked.isEmpty else { return }
-            let items = picked
-            picked = []
-            Task {
-                let photos = await core.photos.importItems(items)
-                if !photos.isEmpty { core.update(.addPhotos(id: id, photos: photos)) }
-            }
-        }
-        .onAppear {
-            if !loaded {
-                remarks = draft.remarks
-                loaded = true
-            }
-        }
     }
 
     /// Delete the draft or discard its changes, asking first unless there is
@@ -554,6 +616,42 @@ struct CameraPicker: UIViewControllerRepresentable {
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             parent.dismiss()
+        }
+    }
+}
+
+private extension View {
+    /// A label with its title, or only its icon, the title kept for
+    /// VoiceOver.
+    @ViewBuilder func labelStyle(titled: Bool) -> some View {
+        if titled {
+            labelStyle(.titleAndIcon)
+        } else {
+            labelStyle(.iconOnly)
+        }
+    }
+
+    /// A button that floats over the editor's fields: Liquid Glass on iOS 26,
+    /// and a bordered button with a shadow before it, where buttons aren't
+    /// glass. `prominent` marks the main action.
+    @ViewBuilder func floatingAction(prominent: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            if prominent {
+                buttonStyle(.glassProminent).controlSize(.large)
+            } else {
+                buttonStyle(.glass).controlSize(.large)
+            }
+        } else {
+            Group {
+                if prominent {
+                    buttonStyle(.borderedProminent)
+                } else {
+                    buttonStyle(.bordered).background(.regularMaterial, in: .capsule)
+                }
+            }
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
         }
     }
 }

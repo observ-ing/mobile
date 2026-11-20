@@ -15,22 +15,10 @@ name: Leaving an edit without saving discards it
 - runFlow: ../subflows/leave-edit.yaml
 - assertVisible: Observer
 - assertNotVisible: Discard your changes\?
-# With nothing to lose, Discard Changes doesn't ask either. Android shows
-# Discard only where back keeps the changes; see discard-saved-edit.yaml.
+# Leaving already discards, so there's no Discard here; it shows only
+# where leaving keeps the changes. See discard-saved-edit.yaml.
 - tapOn: Edit
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - tapOn: Discard Changes
-      - assertVisible: Observer
-      - assertNotVisible: Discard your changes\?
-      - tapOn: Edit
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - assertNotVisible: Discard
+- assertNotVisible: Discard( [Cc]hanges)?
 - runFlow:
     when:
       platform: iOS

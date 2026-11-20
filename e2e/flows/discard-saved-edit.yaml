@@ -1,32 +1,46 @@
-# On Android, an edit reopened from the queue keeps its changes when left by
-# back, so it offers Discard, which drops the whole unsent edit.
+# An edit reopened from the queue keeps its changes when left by back, so it
+# offers Discard, which drops the whole unsent edit.
 appId: ing.observ.app
 name: A saved edit reopened from the queue can be discarded
 ---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- tapOn: Edit
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: What did you notice\?
 - runFlow:
     when:
       platform: Android
     commands:
-      - runScript:
-          file: ../scripts/reset.js
-          env:
-            SEED: >-
-              {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10"}]}
-      - runFlow: ../subflows/launch-signed-in.yaml
-      - tapOn: Unidentified
-      - tapOn: Edit
       - tapOn: Notes
-      - inputText: by the creek
-      - hideKeyboard
-      - tapOn: Save
-      - back
-      - tapOn: 1 to upload
-      - tapOn: Changes not uploaded
-      - assertVisible: Edit observation
-      - tapOn: Discard
-      - assertVisible: Discard your changes\?
-      # The dialog's button, not the one behind it.
+- inputText: by the creek
+- tapOn: Save
+# iOS names the detail screen's back button for the screen it returns to.
+- tapOn: Back|Explore
+- tapOn: 1 to upload
+- tapOn: Changes not uploaded
+- assertVisible: Edit [Oo]bservation
+- tapOn: Discard
+- assertVisible: Discard your changes\?
+# The alert's button, not the one behind it.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Discard Changes
+- runFlow:
+    when:
+      platform: Android
+    commands:
       - tapOn:
           text: Discard
           rightOf: Cancel
-      - assertNotVisible: .*to upload.*
+- assertNotVisible: .*to upload.*
