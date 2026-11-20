@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -437,11 +439,17 @@ fun DraftScreen(
     ) { padding ->
         // Rows in a card sit on the card's color rather than their own.
         val rowColors = ListItemDefaults.colors(containerColor = Color.Transparent)
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // Above the keyboard while it's open, so Save and Upload stay within
+        // reach while typing notes. The scaffold's padding already covers
+        // the navigation bar, which the keyboard's inset includes too.
+        Column(
+            Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize(),
+        ) {
+            // The fields scroll above the buttons rather than under them, so
+            // the buttons never cover the notes being typed.
             Column(
-                Modifier.verticalScroll(rememberScrollState())
-                    // Room at the end to scroll the last card above the toolbar.
-                    .padding(top = 16.dp, bottom = 96.dp),
+                Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    .padding(top = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SectionCard {
@@ -597,17 +605,16 @@ fun DraftScreen(
                 }
             }
             // Save, Upload, and Discard where it applies act on the whole
-            // observation, so they float over the fields, within reach,
-            // rather than end them. Like Explore's floating buttons, each
-            // casts the FAB's shadow, meant for floating over scrolling
-            // content, and stands 48 dp tall.
+            // observation, so they stay at the bottom, within reach, rather
+            // than end the fields. Like Explore's floating buttons, each
+            // casts the FAB's shadow and stands 48 dp tall.
             val floating = 6.dp
             val height = Modifier.height(48.dp)
             // Expressive's padding for buttons, narrower than the default,
             // so all three fit across a phone.
             val padding = PaddingValues(horizontal = 16.dp)
             Row(
-                Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                Modifier.align(Alignment.End).padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
