@@ -1,0 +1,32 @@
+# On Android, an edit reopened from the queue keeps its changes when left by
+# back, so it offers Discard, which drops the whole unsent edit.
+appId: ing.observ.app
+name: A saved edit reopened from the queue can be discarded
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - runScript:
+          file: ../scripts/reset.js
+          env:
+            SEED: >-
+              {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10"}]}
+      - runFlow: ../subflows/launch-signed-in.yaml
+      - tapOn: Unidentified
+      - tapOn: Edit
+      - tapOn: Notes
+      - inputText: by the creek
+      - hideKeyboard
+      - tapOn: Save
+      - back
+      - tapOn: 1 to upload
+      - tapOn: Changes not uploaded
+      - assertVisible: Edit observation
+      - tapOn: Discard
+      - assertVisible: Discard your changes\?
+      # The dialog's button, not the one behind it.
+      - tapOn:
+          text: Discard
+          rightOf: Cancel
+      - assertNotVisible: .*to upload.*

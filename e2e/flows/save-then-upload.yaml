@@ -10,11 +10,24 @@ name: A saved observation waits for Upload
     longitude: -122.3
 - runFlow: ../subflows/launch-signed-in.yaml
 - runFlow: ../subflows/new-draft-without-photo.yaml
-- extendedWaitUntil:
-    visible:
-      text: Upload
-      enabled: true
-    timeout: 10000
+# Wait for the location, which Upload needs. iOS turns Upload on once it's
+# set; Android keeps Upload on, so watch for the coordinates.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            text: Upload
+            enabled: true
+          timeout: 10000
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible: .*37\.8.*
+          timeout: 10000
 - tapOn: Save
 - tapOn: 1 to upload
 - assertVisible: Saved

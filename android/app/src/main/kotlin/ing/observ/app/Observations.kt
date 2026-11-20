@@ -13,19 +13,24 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Spa
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -44,9 +49,9 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -56,6 +61,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -79,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -346,6 +356,10 @@ fun DraftScreen(
     var pickTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmDeleteOccurrence by remember { mutableStateOf(false) }
+    // Set once Upload was tapped without a location, to point at it.
+    var locationWanted by remember { mutableStateOf(false) }
+    val snackbars = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     // Delete the draft or discard its changes, asking first unless there
     // is nothing to lose. The screen closes itself once the draft is gone.
     fun discard() {
@@ -356,6 +370,17 @@ fun DraftScreen(
     fun leave() {
         if (unsaved) discard() else navigation.popBackStack()
     }
+    // Upload stays available without a location, so tapping it can say
+    // what's missing rather than leaving the button to look broken.
+    fun upload() {
+        if (draft.canSubmit) {
+            core.update(Event.SubmitDraft(id))
+            navigation.popBackStack()
+        } else {
+            locationWanted = true
+            scope.launch { snackbars.showSnackbar("Add a location to upload this observation.") }
+        }
+    }
     BackHandler(enabled = unsaved) { leave() }
     val sources = rememberPhotoSources(core) { photos, _ -> core.update(Event.AddPhotos(id, photos)) }
     val observed = (Dates.parse(draft.eventDate) ?: OffsetDateTime.now())
@@ -363,41 +388,48 @@ fun DraftScreen(
     fun setObserved(moment: java.time.ZonedDateTime) = core.update(
         Event.SetEventDate(id, moment.toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)),
     )
+    // A new observation is a full-screen dialog, whose close already
+    // deletes it; an edit, or a draft saved before, is a screen.
+    val isNewDialog = unsaved && !draft.isEdit
+    val scrolling = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        Modifier.nestedScroll(scrolling.nestedScrollConnection),
+        containerColor = Sections.background,
+        snackbarHost = { SnackbarHost(snackbars) },
         topBar = {
             TopAppBar(
+                colors = Sections.appBarColors(),
+                scrollBehavior = scrolling,
                 title = { Text(if (draft.isEdit) "Edit observation" else "New observation") },
                 navigationIcon = {
                     IconButton(onClick = { leave() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        if (isNewDialog) {
+                            Icon(Icons.Filled.Close, "Close")
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                        }
                     }
                 },
                 actions = {
-                    // Narrower than usual, so the title fits beside both.
-                    val padding = PaddingValues(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
-                    FilledTonalButton(
-                        enabled = draft.canSubmit && !uploading,
-                        contentPadding = padding,
-                        onClick = {
-                            core.update(Event.SubmitDraft(id))
-                            navigation.popBackStack()
-                        },
-                        modifier = Modifier.padding(end = 8.dp),
-                    ) {
-                        Icon(Icons.Filled.Upload, null, Modifier.size(ButtonDefaults.IconSize))
-                        Text("Upload", Modifier.padding(start = 4.dp))
-                    }
-                    // Every change is already kept on the device, so saving
-                    // is just leaving without queueing the draft for upload.
-                    // It's the usual way out, so it leads.
-                    Button(
-                        enabled = !uploading,
-                        contentPadding = padding,
-                        onClick = { navigation.popBackStack() },
-                        modifier = Modifier.padding(end = 8.dp),
-                    ) {
-                        Icon(Icons.Filled.Check, null, Modifier.size(ButtonDefaults.IconSize))
-                        Text("Save", Modifier.padding(start = 4.dp))
+                    // Up here, away from Save and Upload, where it's harder
+                    // to tap by accident. A new observation's close does the
+                    // same, so it has none.
+                    if (!isNewDialog) {
+                        IconButton(
+                            onClick = {
+                                if (draft.isEdit) {
+                                    confirmDeleteOccurrence = true
+                                } else {
+                                    confirmDelete = true
+                                }
+                            },
+                            enabled = !uploading,
+                        ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                if (draft.isEdit) "Delete" else "Delete draft",
+                            )
+                        }
                     }
                 },
             )
@@ -405,171 +437,234 @@ fun DraftScreen(
     ) { padding ->
         // Rows in a card sit on the card's color rather than their own.
         val rowColors = ListItemDefaults.colors(containerColor = Color.Transparent)
-        Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState())
-                .padding(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SectionCard {
-                LazyRow(
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(draft.retainedImages, key = { it.cid }) { image ->
-                        RemovablePhoto(image.url) {
-                            core.update(Event.RemoveRetainedImage(id, image.cid))
-                        }
-                    }
-                    items(draft.photos, key = { it }) { path ->
-                        RemovablePhoto(core.photos.file(path)) {
-                            core.update(Event.RemovePhoto(id, path))
-                        }
-                    }
-                    item {
-                        Box {
-                            FilledTonalIconButton(
-                                onClick = { showMenu = true },
-                                Modifier.size(88.dp),
-                            ) {
-                                Icon(Icons.Filled.Add, "Add photo")
-                            }
-                            DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Take photo") },
-                                    leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
-                                    onClick = {
-                                        showMenu = false
-                                        sources.takePhoto()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Choose photos") },
-                                    leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
-                                    onClick = {
-                                        showMenu = false
-                                        sources.choosePhotos()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            SectionCard {
-                ListItem(
-                    overlineContent = { Text("Species") },
-                    headlineContent = {
-                        Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
-                    },
-                    supportingContent = {
-                        draft.taxon?.takeIf { it.commonName != null }
-                            ?.let { Text(it.scientificName) }
-                    },
-                    colors = rowColors,
-                    modifier = Modifier.clickable(!uploading) {
-                        navigation.navigate("draft/$id/taxon")
-                    },
-                )
-                ListItem(
-                    overlineContent = { Text("Observed") },
-                    headlineContent = { Text(Dates.display(draft.eventDate) ?: "Not set") },
-                    colors = rowColors,
-                    modifier = Modifier.clickable(!uploading) { pickDate = true },
-                )
-            }
-            val latitude = draft.latitude
-            val longitude = draft.longitude
-            SectionCard {
-                ListItem(
-                    leadingContent = { Icon(Icons.Filled.Place, null) },
-                    overlineContent = { Text("Location") },
-                    headlineContent = {
-                        Text(
-                            if (latitude != null && longitude != null) {
-                                "%.5f, %.5f".format(latitude, longitude)
-                            } else {
-                                "None"
-                            },
-                        )
-                    },
-                    supportingContent = {
-                        if (!draft.canSubmit) Text("Needed before this can be uploaded.")
-                    },
-                    trailingContent = {
-                        IconButton(onClick = { core.update(Event.UseDeviceLocation(id)) }) {
-                            Icon(Icons.Filled.MyLocation, "Use current location")
-                        }
-                    },
-                    colors = rowColors,
-                    modifier = Modifier.clickable(!uploading) {
-                        navigation.navigate("draft/$id/location")
-                    },
-                )
-            }
-            SectionCard {
-                // The card is the field's boundary, so the field draws no
-                // container or underline of its own.
-                TextField(
-                    value = remarks,
-                    onValueChange = {
-                        remarks = it
-                        core.update(Event.SetRemarks(id, it))
-                    },
-                    label = { Text("Notes") },
-                    minLines = 3,
-                    enabled = !uploading,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            (draft.status as? DraftStatus.Failed)?.let {
-                SectionCard(Modifier.padding(16.dp)) {
-                    Text(it.value, color = MaterialTheme.colorScheme.error)
-                }
-            }
-            // Both rank below Save and Upload. Discarding an edit leaves the
-            // observation as it was, so it's the safer choice and gets an
-            // outline; deleting is rarer and stays muted. Red is kept for
-            // the confirmation, where the deleting actually happens.
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                Arrangement.spacedBy(8.dp),
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState())
+                    // Room at the end to scroll the last card above the toolbar.
+                    .padding(top = 16.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (draft.isEdit) {
-                    OutlinedButton(
+                SectionCard {
+                    LazyRow(
+                        contentPadding = PaddingValues(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(draft.retainedImages, key = { it.cid }) { image ->
+                            RemovablePhoto(image.url) {
+                                core.update(Event.RemoveRetainedImage(id, image.cid))
+                            }
+                        }
+                        items(draft.photos, key = { it }) { path ->
+                            RemovablePhoto(core.photos.file(path)) {
+                                core.update(Event.RemovePhoto(id, path))
+                            }
+                        }
+                        item {
+                            Box {
+                                // Shaped like the photos it sits beside.
+                                Surface(
+                                    onClick = { showMenu = true },
+                                    enabled = !uploading,
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(88.dp),
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(Icons.Filled.AddAPhoto, null)
+                                        Text(
+                                            "Add photo",
+                                            Modifier.padding(top = 4.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Take photo") },
+                                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                                        onClick = {
+                                            showMenu = false
+                                            sources.takePhoto()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Choose photos") },
+                                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                                        onClick = {
+                                            showMenu = false
+                                            sources.choosePhotos()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                SectionCard {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Spa, null) },
+                        overlineContent = { Text("Species") },
+                        headlineContent = {
+                            Text(
+                                draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown",
+                            )
+                        },
+                        supportingContent = {
+                            draft.taxon?.takeIf { it.commonName != null }
+                                ?.let { Text(it.scientificName) }
+                        },
+                        colors = rowColors,
+                        modifier = Modifier.clickable(!uploading) {
+                            navigation.navigate("draft/$id/taxon")
+                        },
+                    )
+                    ListItem(
+                        leadingContent = { Icon(Icons.Filled.Event, null) },
+                        overlineContent = { Text("Observed") },
+                        headlineContent = { Text(Dates.display(draft.eventDate) ?: "Not set") },
+                        colors = rowColors,
+                        modifier = Modifier.clickable(!uploading) { pickDate = true },
+                    )
+                }
+                val latitude = draft.latitude
+                val longitude = draft.longitude
+                SectionCard {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Filled.Place, null) },
+                        overlineContent = { Text("Location") },
+                        headlineContent = {
+                            Text(
+                                if (latitude != null && longitude != null) {
+                                    "%.5f, %.5f".format(latitude, longitude)
+                                } else {
+                                    "None"
+                                },
+                            )
+                        },
+                        supportingContent = {
+                            if (!draft.canSubmit) {
+                                Text(
+                                    "Needed before this can be uploaded.",
+                                    color = if (locationWanted) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        Color.Unspecified
+                                    },
+                                )
+                            }
+                        },
+                        trailingContent = {
+                            IconButton(onClick = { core.update(Event.UseDeviceLocation(id)) }) {
+                                Icon(Icons.Filled.MyLocation, "Use current location")
+                            }
+                        },
+                        colors = rowColors,
+                        modifier = Modifier.clickable(!uploading) {
+                            navigation.navigate("draft/$id/location")
+                        },
+                    )
+                }
+                SectionCard {
+                    // The card is the field's boundary, so the field draws no
+                    // container or underline of its own.
+                    TextField(
+                        value = remarks,
+                        onValueChange = {
+                            remarks = it
+                            core.update(Event.SetRemarks(id, it))
+                        },
+                        label = { Text("Notes") },
+                        minLines = 3,
+                        enabled = !uploading,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                (draft.status as? DraftStatus.Failed)?.let {
+                    SectionCard(Modifier.padding(16.dp)) {
+                        Text(it.value, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            // Save, Upload, and Discard where it applies act on the whole
+            // observation, so they float over the fields, within reach,
+            // rather than end them. Like Explore's floating buttons, each
+            // casts the FAB's shadow, meant for floating over scrolling
+            // content, and stands 48 dp tall.
+            val floating = 6.dp
+            val height = Modifier.height(48.dp)
+            // Expressive's padding for buttons, narrower than the default,
+            // so all three fit across a phone.
+            val padding = PaddingValues(horizontal = 16.dp)
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Leaving an edit opened here already discards it, but one
+                // reopened from the queue was saved, so leaving keeps it.
+                if (draft.isEdit && !unsaved) {
+                    ElevatedButton(
                         onClick = { discard() },
                         enabled = !uploading,
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = height,
+                        contentPadding = padding,
+                        elevation = ButtonDefaults.elevatedButtonElevation(
+                            defaultElevation = floating,
+                            focusedElevation = floating,
+                            hoveredElevation = floating,
                         ),
-                        modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, null)
-                        Text("Discard changes", Modifier.padding(start = 8.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            null,
+                            Modifier.size(ButtonDefaults.IconSize),
+                        )
+                        // Short, so Save keeps its label beside it.
+                        Text("Discard", Modifier.padding(start = ButtonDefaults.IconSpacing))
                     }
                 }
-                TextButton(
-                    onClick = {
-                        if (draft.isEdit) confirmDeleteOccurrence = true else confirmDelete = true
-                    },
+                FilledTonalButton(
+                    onClick = { upload() },
                     enabled = !uploading,
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = height,
+                    contentPadding = padding,
+                    elevation = ButtonDefaults.filledTonalButtonElevation(
+                        defaultElevation = floating,
+                        focusedElevation = floating,
+                        hoveredElevation = floating,
                     ),
-                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Filled.Delete, null)
-                    Text(
-                        if (draft.isEdit) "Delete" else "Delete draft",
-                        Modifier.padding(start = 8.dp),
-                    )
+                    Icon(Icons.Filled.Upload, null, Modifier.size(ButtonDefaults.IconSize))
+                    Text("Upload", Modifier.padding(start = ButtonDefaults.IconSpacing))
+                }
+                // Every change is already kept on the device, so saving is
+                // just leaving without queueing the draft for upload. It's
+                // the usual way out, so it's the one filled button, nearest
+                // the edge.
+                Button(
+                    onClick = { navigation.popBackStack() },
+                    enabled = !uploading,
+                    modifier = height,
+                    contentPadding = padding,
+                    elevation = ButtonDefaults.buttonElevation(
+                        defaultElevation = floating,
+                        focusedElevation = floating,
+                        hoveredElevation = floating,
+                    ),
+                ) {
+                    Icon(Icons.Filled.Check, null, Modifier.size(ButtonDefaults.IconSize))
+                    Text("Save", Modifier.padding(start = ButtonDefaults.IconSpacing))
                 }
             }
         }
@@ -726,8 +821,16 @@ private fun DeletionScreen(core: Core, navigation: NavHostController, draft: Dra
 private fun RemovablePhoto(model: Any, onRemove: () -> Unit) {
     Box {
         Thumbnail(model, 88.dp)
-        IconButton(onClick = onRemove, Modifier.align(Alignment.TopEnd).size(28.dp)) {
-            Icon(Icons.Filled.Cancel, "Remove photo", tint = Color.White)
+        // A full-size target, with a dark backing so the icon shows on any
+        // photo.
+        IconButton(onClick = onRemove, Modifier.align(Alignment.TopEnd)) {
+            Icon(
+                Icons.Filled.Close,
+                "Remove photo",
+                Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                    .padding(4.dp).size(16.dp),
+                tint = Color.White,
+            )
         }
     }
 }

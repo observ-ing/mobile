@@ -97,6 +97,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -114,6 +115,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -787,9 +789,14 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
     if (inExplore && core.view.canLoadMore && pager.currentPage >= pages.size - 3) {
         LaunchedEffect(pages.size) { core.update(Event.LoadMoreExplore) }
     }
+    val scrolling = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
+        Modifier.nestedScroll(scrolling.nestedScrollConnection),
+        containerColor = Sections.background,
         topBar = {
             TopAppBar(
+                colors = Sections.appBarColors(),
+                scrollBehavior = scrolling,
                 title = { Text(occurrence?.title.orEmpty()) },
                 navigationIcon = {
                     IconButton(onClick = { navigation.popBackStack() }) {

@@ -1,0 +1,30 @@
+# On Android, Upload stays available before an observation has a location,
+# and tapping it points to the missing location instead of uploading.
+appId: ing.observ.app
+name: Upload without a location points to the location
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - runScript:
+          file: ../scripts/reset.js
+      # As launch-signed-in.yaml does, but without location, which Android
+      # can't take away from a running app without stopping it.
+      - launchApp:
+          clearState: true
+          permissions:
+            location: deny
+          arguments:
+            observingUrl: http://127.0.0.1:8787
+            observingToken: fake-token
+      - tapOn: Add observation
+      - tapOn: No photo
+      # The editor asks for the location; turn it down.
+      - tapOn: Don.t allow
+      - assertVisible:
+          text: Upload
+          enabled: true
+      - tapOn: Upload
+      - assertVisible: New observation
+      - assertVisible: Add a location to upload this observation\.

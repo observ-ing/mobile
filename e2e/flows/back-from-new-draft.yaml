@@ -7,11 +7,29 @@ name: Leaving a new observation without saving deletes it
     file: ../scripts/reset.js
 - runFlow: ../subflows/launch-signed-in.yaml
 - runFlow: ../subflows/new-draft-without-photo.yaml
+# On Android, closing already deletes a new observation, so there's no
+# separate Delete.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertNotVisible: Delete draft
 - runFlow: ../subflows/leave-new-draft.yaml
 - assertVisible: Delete this draft and its photos\?
 - tapOn: Cancel
 - assertVisible: New [Oo]bservation
-- runFlow: ../subflows/leave-new-draft.yaml
+# Android's editor is a full-screen dialog, so its close button leaves it
+# too, the same way the system back does.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - runFlow: ../subflows/leave-new-draft.yaml
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Close
 - runFlow:
     when:
       platform: iOS
