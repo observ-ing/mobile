@@ -333,6 +333,8 @@ private fun DraftItem(
     )
 }
 
+private class LastSeen<T>(var value: T)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DraftScreen(
@@ -341,12 +343,18 @@ fun DraftScreen(
     id: String,
     isNew: Boolean = false,
 ) {
-    val draft = core.view.drafts.firstOrNull { it.id == id }
-    if (draft == null) {
+    val current = core.view.drafts.firstOrNull { it.id == id }
+    if (current == null) {
         // Uploaded or deleted while this screen was open.
         LaunchedEffect(Unit) { navigation.closeDraft() }
-        return
     }
+    // Once the draft is gone, as when it's discarded, the screen still shows
+    // it while closing, so a new observation can shrink back into the add
+    // button rather than vanish. Plain, not state: keeping it needn't
+    // recompose anything.
+    val last = remember { LastSeen(current) }
+    if (current != null) last.value = current
+    val draft = current ?: last.value ?: return
     if (draft.deleting) {
         DeletionScreen(core, navigation, draft)
         return
@@ -397,7 +405,9 @@ fun DraftScreen(
     val isNewDialog = isNew && !draft.isEdit
     val scrolling = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
-        Modifier.nestedScroll(scrolling.nestedScrollConnection),
+        Modifier
+            .then(if (isNewDialog) Modifier.newObservationEditorBounds() else Modifier)
+            .nestedScroll(scrolling.nestedScrollConnection),
         containerColor = Sections.background,
         snackbarHost = { SnackbarHost(snackbars) },
         topBar = {

@@ -347,7 +347,8 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
                 ToggleFloatingActionButton(
                     checked = showAddMenu,
                     onCheckedChange = { showAddMenu = it },
-                    modifier = Modifier.semantics {
+                    // Grows into the new observation's editor.
+                    modifier = Modifier.addButtonBounds().semantics {
                         contentDescription = "Add observation"
                         stateDescription = if (showAddMenu) "Expanded" else "Collapsed"
                     },
