@@ -8,6 +8,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +84,7 @@ private const val OCCURRENCE_ROUTE = "occurrence?uri={uri}"
 /** `new` marks a new observation just started, shown as a full-screen dialog. */
 private const val DRAFT_ROUTE = "draft/{id}?new={new}"
 
-private const val TRANSITION_MILLIS = 300
-
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun App(core: Core) {
     val navigation = rememberNavController()
@@ -101,14 +104,24 @@ fun App(core: Core) {
     // Explore is the only root screen; the upload queue and account are
     // sheets over it. Each screen's own Scaffold handles the system bars.
     // NavHost's own crossfade takes 700 ms, which feels sluggish next to the
-    // roughly 300 ms of system and Material transitions.
+    // roughly 300 ms of system and Material transitions. Within it, Explore's
+    // add button grows into a new observation's editor.
+    SharedTransitionLayout {
+        CompositionLocalProvider(LocalSharedTransitions provides this) {
+            Screens(core, navigation)
+        }
+    }
+}
+
+@Composable
+private fun Screens(core: Core, navigation: NavHostController) {
     NavHost(
         navigation,
         startDestination = EXPLORE_ROUTE,
         enterTransition = { fadeIn(tween(TRANSITION_MILLIS)) },
         exitTransition = { fadeOut(tween(TRANSITION_MILLIS)) },
     ) {
-        composable(EXPLORE_ROUTE) { ExploreScreen(core, navigation) }
+        composable(EXPLORE_ROUTE) { Transitioning { ExploreScreen(core, navigation) } }
         composable(
             OCCURRENCE_ROUTE,
             arguments = listOf(navArgument("uri") { type = NavType.StringType }),
@@ -124,12 +137,14 @@ fun App(core: Core) {
                 },
             ),
         ) { entry ->
-            DraftScreen(
-                core,
-                navigation,
-                entry.arguments?.getString("id").orEmpty(),
-                isNew = entry.arguments?.getBoolean("new") == true,
-            )
+            Transitioning {
+                DraftScreen(
+                    core,
+                    navigation,
+                    entry.arguments?.getString("id").orEmpty(),
+                    isNew = entry.arguments?.getBoolean("new") == true,
+                )
+            }
         }
         composable("draft/{id}/taxon") { entry ->
             TaxonScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
@@ -139,6 +154,11 @@ fun App(core: Core) {
         }
     }
 }
+
+/** Lets the screen join shared transitions as it enters or leaves. */
+@Composable
+private fun AnimatedVisibilityScope.Transitioning(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalNavigationTransition provides this, content = content)
 
 fun NavHostController.openOccurrence(uri: String) = navigate("occurrence?uri=${Uri.encode(uri)}")
 
