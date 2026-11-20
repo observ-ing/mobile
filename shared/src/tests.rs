@@ -1472,3 +1472,196 @@ fn a_repeated_connectivity_report_changes_nothing() {
     shell.send(Event::ConnectivityChanged { online: true });
     assert!(shell.effects.is_empty(), "{:?}", shell.effects);
 }
+
+const DELETE_URL: &str = "https://observ.ing/api/occurrences/at%3A%2F%2Fme%2Focc%2F1";
+
+/// Signed in (or not yet online), with one of the user's occurrences in
+/// explore and in their own list, opened for editing as `e1`.
+fn editing_an_occurrence(online: bool) -> Shell {
+    let mut shell = signed_in();
+    let list = json!({"occurrences": [occurrence("at://me/occ/1", "Quercus agrifolia", None)]});
+    shell.send(Event::RefreshExplore);
+    shell.answer_json("/api/feeds/explore", list.clone());
+    shell.send(Event::LoadMine);
+    shell.answer_json("/api/profiles/did%3Aplc%3Ame/feed", list);
+    shell.answer_storage();
+    if !online {
+        shell.send(Event::ConnectivityChanged { online: false });
+    }
+    shell.send(Event::EditOccurrence {
+        id: "e1".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    shell.answer_storage();
+    shell
+}
+
+fn deletion_status(shell: &Shell) -> DraftStatus {
+    let draft = &shell.view().drafts[0];
+    assert!(draft.deleting);
+    draft.status.clone()
+}
+
+#[test]
+fn deleting_an_occurrence_hides_it_and_sends_the_delete() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::AddPhotos {
+        id: "e1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+
+    let view = shell.view();
+    assert!(view.explore.is_empty());
+    assert!(view.mine.is_empty());
+    assert_eq!(view.deleted, vec!["at://me/occ/1"]);
+    assert_eq!(deletion_status(&shell), DraftStatus::Uploading);
+    assert!(shell.view().drafts[0].photos.is_empty());
+    assert_eq!(shell.deleted_files(), vec!["new.jpg"]);
+    let Some(Effect::Http(request)) = shell
+        .effects
+        .iter()
+        .find(|e| matches!(e, Effect::Http(r) if r.operation.url == DELETE_URL))
+    else {
+        panic!("no delete request: {:?}", shell.http_urls())
+    };
+    assert_eq!(request.operation.method, "DELETE");
+    assert!(
+        request
+            .operation
+            .headers
+            .iter()
+            .any(|h| h.name == "authorization" && h.value == "Bearer tok")
+    );
+
+    shell.answer_json(DELETE_URL, json!({"success": true}));
+    assert!(shell.view().drafts.is_empty());
+    let writes = shell.answer_storage();
+    let cache = writes.iter().find(|(key, _)| key == EXPLORE_CACHE_KEY);
+    assert_eq!(cache.unwrap().1["occurrences"], json!([]));
+}
+
+#[test]
+fn a_deleted_occurrence_stays_hidden_until_the_server_drops_it() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    shell.answer_json(DELETE_URL, json!({"success": true}));
+    // The server drops it only once the delete reaches the firehose.
+    let list = json!({"occurrences": [occurrence("at://me/occ/1", "Quercus agrifolia", None)]});
+    shell.send(Event::RefreshExplore);
+    shell.answer_json("/api/feeds/explore", list.clone());
+    shell.send(Event::LoadMine);
+    shell.answer_json("/api/profiles/did%3Aplc%3Ame/feed", list);
+    let view = shell.view();
+    assert!(view.explore.is_empty());
+    assert!(view.mine.is_empty());
+}
+
+#[test]
+fn a_deletion_made_offline_waits_and_survives_a_relaunch() {
+    let mut shell = editing_an_occurrence(false);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    assert_eq!(deletion_status(&shell), DraftStatus::Queued);
+    assert!(shell.view().explore.is_empty());
+    assert!(!shell.http_urls().contains(&DELETE_URL.to_string()));
+    let writes = shell.answer_storage();
+    let saved = &writes.iter().rfind(|(key, _)| key == DRAFTS_KEY).unwrap().1;
+
+    let mut relaunched = started(Some("tok"), false);
+    relaunched.answer_read(DRAFTS_KEY, saved);
+    assert_eq!(deletion_status(&relaunched), DraftStatus::Queued);
+
+    shell.send(Event::ConnectivityChanged { online: true });
+    assert!(shell.http_urls().contains(&DELETE_URL.to_string()));
+}
+
+#[test]
+fn a_deletion_the_server_refuses_keeps_its_reason_and_can_be_tried_again() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    shell.answer_http(
+        DELETE_URL,
+        HttpResult::Ok(
+            HttpResponse::status(403)
+                .json(json!({"error": "Not your occurrence"}))
+                .build(),
+        ),
+    );
+    assert_eq!(
+        deletion_status(&shell),
+        DraftStatus::Failed("Not your occurrence".into())
+    );
+    assert!(
+        shell.view().explore.is_empty(),
+        "still hidden until given up"
+    );
+
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    assert!(shell.http_urls().contains(&DELETE_URL.to_string()));
+}
+
+#[test]
+fn a_deletion_without_an_answer_stays_queued() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    shell.fail_http(DELETE_URL);
+    assert_eq!(deletion_status(&shell), DraftStatus::Queued);
+    assert!(!shell.http_urls().contains(&DELETE_URL.to_string()));
+
+    shell.send(Event::SyncNow);
+    assert!(shell.http_urls().contains(&DELETE_URL.to_string()));
+}
+
+#[test]
+fn a_deletion_refused_as_unauthorized_signs_out_and_stays_queued() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    shell.answer_http(
+        DELETE_URL,
+        HttpResult::Ok(HttpResponse::status(401).json(json!({})).build()),
+    );
+    assert!(!shell.view().signed_in);
+    assert_eq!(deletion_status(&shell), DraftStatus::Queued);
+}
+
+#[test]
+fn a_cancelled_deletion_shows_the_occurrence_again() {
+    let mut shell = editing_an_occurrence(false);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    shell.send(Event::DeleteDraft { id: "e1".into() });
+    let view = shell.view();
+    assert!(view.drafts.is_empty());
+    assert!(view.deleted.is_empty());
+    assert_eq!(view.explore.len(), 1);
+    assert_eq!(view.mine.len(), 1);
+}
+
+#[test]
+fn an_occurrence_being_deleted_cannot_be_edited() {
+    let mut shell = editing_an_occurrence(false);
+    shell.send(Event::DeleteOccurrence { id: "e1".into() });
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "moved".into(),
+    });
+    assert_eq!(shell.view().drafts[0].remarks, "on the ridge");
+    assert_eq!(deletion_status(&shell), DraftStatus::Queued);
+
+    shell.send(Event::EditOccurrence {
+        id: "e2".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    let drafts = shell.view().drafts;
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, "e1");
+}
+
+#[test]
+fn only_an_occurrence_on_the_server_can_be_deleted() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::DeleteOccurrence { id: "d1".into() });
+    let draft = &shell.view().drafts[0];
+    assert!(!draft.deleting);
+    assert_eq!(draft.status, DraftStatus::Editing);
+}

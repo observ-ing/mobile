@@ -761,6 +761,10 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
     val explore = core.view.explore
     // The one shown, which starts as the one opened and changes with a swipe.
     var shownUri by rememberSaveable(uri) { mutableStateOf(uri) }
+    // Deleted in the editor, so there's nothing left to show.
+    if (shownUri in core.view.deleted) {
+        LaunchedEffect(Unit) { navigation.closeOccurrence() }
+    }
     // The core's current copy, which changes when an edit is saved, else the
     // one shown if it has since left both lists.
     val current = (explore + core.view.mine).firstOrNull { it.uri == shownUri }

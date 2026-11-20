@@ -14,7 +14,7 @@
 //! Control endpoints, under `/fake`:
 //! - `POST /fake/reset` replaces everything with the [`Seed`] in the body, or
 //!   with [`Seed::sample`] when there is no body.
-//! - `POST /fake/index` indexes the writes being held.
+//! - `POST /fake/index` indexes the writes and deletions being held.
 //! - `GET /fake/state` shows what is indexed and what is held.
 //!
 //! Photos sent with a write are accepted and dropped. Occurrences have only
@@ -32,7 +32,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -266,6 +266,8 @@ struct World {
     indexed: Vec<Occurrence>,
     /// Writes saved but not yet indexed.
     held: Vec<Occurrence>,
+    /// URIs of occurrences deleted but not yet dropped from the index.
+    held_deletions: Vec<String>,
     hold_indexing: bool,
     revisions: u32,
 }
@@ -309,8 +311,11 @@ impl World {
         format!("bafyfake{}", self.revisions)
     }
 
-    /// The latest saved version, indexed or not.
+    /// The latest saved version, indexed or not, unless it was deleted.
     fn latest(&self, uri: &str) -> Option<&Occurrence> {
+        if self.held_deletions.iter().any(|d| d == uri) {
+            return None;
+        }
         self.held
             .iter()
             .find(|o| o.uri == uri)
@@ -323,6 +328,15 @@ impl World {
             self.held.push(occurrence);
         } else {
             self.index(occurrence);
+        }
+    }
+
+    fn delete(&mut self, uri: &str) {
+        self.held.retain(|o| o.uri != uri);
+        if self.hold_indexing {
+            self.held_deletions.push(uri.to_string());
+        } else {
+            self.indexed.retain(|o| o.uri != uri);
         }
     }
 
@@ -353,6 +367,7 @@ pub fn router(seed: Seed) -> Router {
         .route("/api/occurrences/bbox", get(bbox))
         .route("/api/taxa/search", get(taxa_search))
         .route("/api/occurrences", post(create).put(update))
+        .route("/api/occurrences/{uri}", delete(remove))
         .route("/media/blob/{did}/{cid}", get(photo))
         .route("/fake/reset", post(reset))
         .route("/fake/index", post(index))
@@ -672,6 +687,24 @@ async fn update(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
     response.into_response()
 }
 
+async fn remove(State(fake): Shared, headers: HeaderMap, Path(uri): Path<String>) -> Response {
+    if !signed_in(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Not signed in");
+    }
+    let mut world = fake.world.lock().unwrap();
+    let Some(existing) = world.latest(&uri) else {
+        return error(StatusCode::NOT_FOUND, "Occurrence not found");
+    };
+    if existing.observer != USER_DID {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Cannot delete another user's occurrence",
+        );
+    }
+    world.delete(&uri);
+    Json(json!({"success": true})).into_response()
+}
+
 /// Every photo is the same picture.
 async fn photo(Path((_did, _cid)): Path<(String, String)>) -> Response {
     let png: &[u8] = include_bytes!("photo.png");
@@ -696,6 +729,9 @@ async fn index(State(fake): Shared) -> StatusCode {
     for occurrence in std::mem::take(&mut world.held) {
         world.index(occurrence);
     }
+    for uri in std::mem::take(&mut world.held_deletions) {
+        world.indexed.retain(|o| o.uri != uri);
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -708,6 +744,7 @@ async fn state(State(fake): Shared, headers: HeaderMap) -> Json<Value> {
         "holdIndexing": world.hold_indexing,
         "indexed": json(&world.indexed),
         "held": json(&world.held),
+        "heldDeletions": world.held_deletions,
     }))
 }
 

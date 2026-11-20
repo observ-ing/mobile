@@ -22,8 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.AlertDialog
@@ -40,10 +44,12 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -262,10 +268,16 @@ fun QueueSheet(core: Core, navigation: NavHostController, onDismiss: () -> Unit)
 }
 
 @Composable
-private fun DraftItem(core: Core, draft: DraftView, modifier: Modifier) {
+private fun DraftItem(
+    core: Core,
+    draft: DraftView,
+    modifier: Modifier,
+    colors: ListItemColors = ListItemDefaults.colors(),
+) {
     val status = draft.status
     ListItem(
         modifier = modifier,
+        colors = colors,
         leadingContent = {
             Thumbnail(
                 draft.photos.firstOrNull()?.let(core.photos::file)
@@ -289,8 +301,10 @@ private fun DraftItem(core: Core, draft: DraftView, modifier: Modifier) {
                         when (status) {
                             is DraftStatus.Editing ->
                                 if (draft.isEdit) "Changes not uploaded" else "Not uploaded"
-                            is DraftStatus.Queued -> "Waiting to upload"
-                            is DraftStatus.Uploading -> "Uploading"
+                            is DraftStatus.Queued ->
+                                if (draft.deleting) "Waiting to delete" else "Waiting to upload"
+                            is DraftStatus.Uploading ->
+                                if (draft.deleting) "Deleting" else "Uploading"
                             is DraftStatus.Failed -> status.value
                         },
                         color = if (status is DraftStatus.Failed) {
@@ -312,7 +326,11 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
     val draft = core.view.drafts.firstOrNull { it.id == id }
     if (draft == null) {
         // Uploaded or deleted while this screen was open.
-        LaunchedEffect(Unit) { navigation.popBackStack() }
+        LaunchedEffect(Unit) { navigation.closeDraft() }
+        return
+    }
+    if (draft.deleting) {
+        DeletionScreen(core, navigation, draft)
         return
     }
     val uploading = draft.status is DraftStatus.Uploading
@@ -321,6 +339,7 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
     var pickDate by remember { mutableStateOf(false) }
     var pickTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDeleteOccurrence by remember { mutableStateOf(false) }
     val sources = rememberPhotoSources(core) { photos, _ -> core.update(Event.AddPhotos(id, photos)) }
     val observed = (Dates.parse(draft.eventDate) ?: OffsetDateTime.now())
         .atZoneSameInstant(ZoneId.systemDefault())
@@ -337,20 +356,32 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
                     }
                 },
                 actions = {
-                    // Every change is already kept on the device, so saving
-                    // is just leaving without queueing the draft for upload.
-                    TextButton(
-                        enabled = !uploading,
-                        onClick = { navigation.popBackStack() },
-                    ) { Text("Save") }
-                    Button(
+                    // Narrower than usual, so the title fits beside both.
+                    val padding = PaddingValues(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                    FilledTonalButton(
                         enabled = draft.canSubmit && !uploading,
+                        contentPadding = padding,
                         onClick = {
                             core.update(Event.SubmitDraft(id))
                             navigation.popBackStack()
                         },
                         modifier = Modifier.padding(end = 8.dp),
-                    ) { Text("Upload") }
+                    ) {
+                        Icon(Icons.Filled.Upload, null, Modifier.size(ButtonDefaults.IconSize))
+                        Text("Upload", Modifier.padding(start = 4.dp))
+                    }
+                    // Every change is already kept on the device, so saving
+                    // is just leaving without queueing the draft for upload.
+                    // It's the usual way out, so it leads.
+                    Button(
+                        enabled = !uploading,
+                        contentPadding = padding,
+                        onClick = { navigation.popBackStack() },
+                        modifier = Modifier.padding(end = 8.dp),
+                    ) {
+                        Icon(Icons.Filled.Check, null, Modifier.size(ButtonDefaults.IconSize))
+                        Text("Save", Modifier.padding(start = 4.dp))
+                    }
                 },
             )
         },
@@ -486,17 +517,43 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
                     Text(it.value, color = MaterialTheme.colorScheme.error)
                 }
             }
-            // The button's own padding then lines its label up with the
-            // cards' edges.
-            TextButton(
-                onClick = { confirmDelete = true },
-                enabled = !uploading,
-                modifier = Modifier.padding(horizontal = 4.dp),
+            // Both rank below Save and Upload. Discarding an edit leaves the
+            // observation as it was, so it's the safer choice and gets an
+            // outline; deleting is rarer and stays muted. Red is kept for
+            // the confirmation, where the deleting actually happens.
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    if (draft.isEdit) "Discard changes" else "Delete draft",
-                    color = MaterialTheme.colorScheme.error,
-                )
+                if (draft.isEdit) {
+                    OutlinedButton(
+                        onClick = { confirmDelete = true },
+                        enabled = !uploading,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, null)
+                        Text("Discard changes", Modifier.padding(start = 8.dp))
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        if (draft.isEdit) confirmDeleteOccurrence = true else confirmDelete = true
+                    },
+                    enabled = !uploading,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.Delete, null)
+                    Text(
+                        if (draft.isEdit) "Delete" else "Delete draft",
+                        Modifier.padding(start = 8.dp),
+                    )
+                }
             }
         }
     }
@@ -540,13 +597,111 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
                 Text(if (draft.isEdit) "Discard your changes?" else "Delete this draft and its photos?")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    core.update(Event.DeleteDraft(id))
-                }) { Text(if (draft.isEdit) "Discard" else "Delete") }
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        core.update(Event.DeleteDraft(id))
+                    },
+                    // Discarding changes loses nothing on the server.
+                    colors = if (draft.isEdit) {
+                        ButtonDefaults.textButtonColors()
+                    } else {
+                        ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                ) { Text(if (draft.isEdit) "Discard" else "Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    }
+    if (confirmDeleteOccurrence) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteOccurrence = false },
+            title = { Text("Delete this observation from observ.ing?") },
+            text = {
+                Text(
+                    "Changes made here are discarded. If you're offline, it's deleted " +
+                        "once you're back online.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteOccurrence = false
+                        core.update(Event.DeleteOccurrence(id))
+                        navigation.popBackStack()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteOccurrence = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+/**
+ * A deletion waiting in the queue: which observation it deletes, how it's
+ * going, and a way to keep the observation after all.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeletionScreen(core: Core, navigation: NavHostController, draft: DraftView) {
+    val uploading = draft.status is DraftStatus.Uploading
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Delete observation") },
+                navigationIcon = {
+                    IconButton(onClick = { navigation.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.padding(padding).padding(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SectionCard {
+                DraftItem(
+                    core, draft,
+                    Modifier,
+                    ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+            if (draft.status !is DraftStatus.Failed) {
+                Text(
+                    "This observation will be deleted from observ.ing.",
+                    Modifier.padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                TextButton(
+                    enabled = !uploading,
+                    onClick = {
+                        core.update(Event.DeleteDraft(draft.id))
+                        navigation.popBackStack()
+                    },
+                ) { Text("Keep observation") }
+                if (draft.status is DraftStatus.Failed) {
+                    Button(onClick = { core.update(Event.SubmitDraft(draft.id)) }) {
+                        Icon(Icons.Filled.Refresh, null)
+                        Text("Try deleting again", Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

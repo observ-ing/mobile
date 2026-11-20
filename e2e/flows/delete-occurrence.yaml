@@ -1,0 +1,38 @@
+# Deleting an observation from its editor takes it out of Explore at once,
+# though the server hasn't indexed the deletion yet.
+appId: ing.observ.app
+name: A deleted observation leaves Explore before the server indexes it
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"holdIndexing": true,
+         "occurrences": [
+           {"rkey": "one", "eventDate": "2026-11-10"},
+           {"rkey": "oak", "scientificName": "Quercus agrifolia",
+            "eventDate": "2026-11-09"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- tapOn: Edit
+- scrollUntilVisible:
+    element:
+      text: Delete
+- tapOn: Delete
+- assertVisible: Delete this observation from observ\.ing\?
+# The confirmation's button: "Delete Observation" on iOS, "Delete" on Android.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Delete Observation
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Delete
+- extendedWaitUntil:
+    visible: Coast Live Oak
+    timeout: 10000
+- assertNotVisible: Unidentified
+- assertNotVisible: .*to upload.*

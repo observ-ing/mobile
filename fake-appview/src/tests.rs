@@ -299,3 +299,45 @@ async fn seeded_photos_are_served_and_an_edit_keeps_the_retained_ones() {
     let list: shared::api::OccurrenceList = serde_json::from_value(explore).unwrap();
     assert_eq!(list.occurrences[0].images, vec![images[1].clone()]);
 }
+
+fn delete_url(uri: &str) -> String {
+    format!(
+        "/api/occurrences/{}",
+        uri.replace(':', "%3A").replace('/', "%2F")
+    )
+}
+
+#[tokio::test]
+async fn a_delete_held_from_indexing_drops_the_occurrence_only_once_indexed() {
+    let app = router(Seed {
+        hold_indexing: true,
+        ..Seed::sample()
+    });
+    let (status, body) = send(&app, Method::DELETE, &delete_url(UNIDENTIFIED), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Contract::bundled()
+        .check_response("delete", "/api/occurrences/{uri}", &body)
+        .unwrap();
+    assert!(uris(&get(&app, "/api/feeds/explore").await).contains(&UNIDENTIFIED));
+
+    send(&app, Method::POST, "/fake/index", None).await;
+    assert!(!uris(&get(&app, "/api/feeds/explore").await).contains(&UNIDENTIFIED));
+    let (status, _) = send(&app, Method::DELETE, &delete_url(UNIDENTIFIED), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn deleting_needs_a_token_and_the_users_own_occurrence() {
+    let app = router(Seed::sample());
+    let request = Request::builder()
+        .method(Method::DELETE)
+        .uri(delete_url(UNIDENTIFIED))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send(&app, Method::DELETE, &delete_url(SQUIRREL), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(uris(&get(&app, "/api/feeds/explore").await).contains(&SQUIRREL));
+}

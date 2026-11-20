@@ -78,6 +78,11 @@ pub struct Draft {
     pub remarks: String,
     pub taxon: Option<TaxonPick>,
     pub status: DraftStatus,
+    /// Not an edit but the deletion of the occurrence at `remote_uri`, which
+    /// waits in the queue like an upload. Its fields are kept only to show
+    /// which occurrence it is.
+    #[serde(default)]
+    pub deleting: bool,
     /// Fields this app does not edit. The update endpoint clears whatever is
     /// omitted, so an edit has to send them back unchanged.
     #[serde(default)]
@@ -103,6 +108,11 @@ impl Draft {
     /// The server requires coordinates, so a draft without them stays local.
     pub fn can_submit(&self) -> bool {
         self.latitude.is_some() && self.longitude.is_some()
+    }
+
+    /// Neither mid-upload nor a deletion, so its fields can change.
+    pub fn is_editable(&self) -> bool {
+        self.status != DraftStatus::Uploading && !self.deleting
     }
 }
 

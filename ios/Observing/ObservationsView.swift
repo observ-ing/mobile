@@ -73,6 +73,8 @@ struct QueueView: View {
             NavigationLink(value: DraftRoute(id: draft.id)) {
                 DraftRow(draft: draft)
             }
+            // Swiping to delete would read as deleting, not as keeping it.
+            .deleteDisabled(draft.deleting)
         }
         .onDelete { offsets in
             for index in offsets {
@@ -137,6 +139,18 @@ struct DraftRow: View {
     // use an HStack to keep the icon next to the text.
     @ViewBuilder private var statusLabel: some View {
         switch draft.status {
+        case .queued where draft.deleting:
+            HStack(spacing: 4) {
+                Image(systemName: "trash")
+                Text("Waiting to delete")
+            }
+            .foregroundStyle(.secondary)
+        case .uploading where draft.deleting:
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("Deleting")
+            }
+            .foregroundStyle(.tint)
         case .editing:
             HStack(spacing: 4) {
                 Image(systemName: "pencil")
@@ -167,11 +181,15 @@ struct DraftEditor: View {
     @State private var showPicker = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var confirmDelete = false
+    @State private var confirmDeleteOccurrence = false
 
     private var draft: DraftView? { core.view.drafts.first { $0.id == id } }
 
     var body: some View {
-        if let draft {
+        if let draft, draft.deleting {
+            DeletionView(draft: draft)
+                .onAppear { loaded = true }
+        } else if let draft {
             form(draft)
         } else {
             // Uploaded or deleted while this screen was open.
@@ -270,38 +288,91 @@ struct DraftEditor: View {
                     Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
             }
+            // Side by side on the form's background rather than in a card,
+            // and both below Save and Upload. Discarding an edit leaves the
+            // observation as it was, so it's the safer choice and gets a
+            // background; deleting is rarer and stays muted. Red is kept for
+            // the confirmation, where the deleting actually happens.
             Section {
-                Button(draft.isEdit ? "Discard Changes" : "Delete Draft", role: .destructive) {
-                    confirmDelete = true
+                HStack(spacing: 12) {
+                    if draft.isEdit {
+                        Button {
+                            confirmDelete = true
+                        } label: {
+                            Label("Discard Changes", systemImage: "arrow.uturn.backward")
+                                // Inside a button, .primary would be the tint's.
+                                .foregroundStyle(Color.primary)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.gray)
+                    }
+                    Button {
+                        if draft.isEdit { confirmDeleteOccurrence = true } else { confirmDelete = true }
+                    } label: {
+                        Label(draft.isEdit ? "Delete" : "Delete Draft", systemImage: "trash")
+                            .foregroundStyle(Color.secondary)
+                            .frame(minHeight: 36)
+                            // A new draft's is the only button, so it fills the row.
+                            .frame(maxWidth: draft.isEdit ? nil : .infinity)
+                    }
+                    .buttonStyle(.borderless)
                 }
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             }
         }
         .disabled(draft.status == .uploading)
         .navigationTitle(draft.isEdit ? "Edit Observation" : "New Observation")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // Every change is already kept on the device, so saving is just
-            // leaving without queueing the draft for upload.
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Save") { dismiss() }
-                    .disabled(draft.status == .uploading)
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Upload") {
+                Button {
                     core.update(.submitDraft(id: id))
                     dismiss()
+                } label: {
+                    // The toolbar shows only the icon, with the title for VoiceOver.
+                    Label("Upload", systemImage: "arrow.up")
                 }
                 .disabled(!draft.canSubmit || draft.status == .uploading)
             }
+            // Every change is already kept on the device, so saving is just
+            // leaving without queueing the draft for upload. It's the usual
+            // way out, so it's the prominent one.
+            ToolbarItem(placement: .confirmationAction) {
+                Button { dismiss() } label: {
+                    Label("Save", systemImage: "checkmark")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(draft.status == .uploading)
+            }
         }
-        .confirmationDialog(
+        // Alerts rather than confirmation dialogs, which iOS 26 shows as a
+        // popover pointing at the view they're attached to.
+        .alert(
             draft.isEdit ? "Discard your changes?" : "Delete this draft and its photos?",
-            isPresented: $confirmDelete, titleVisibility: .visible
+            isPresented: $confirmDelete
         ) {
+            Button("Cancel", role: .cancel) {}
             Button(draft.isEdit ? "Discard Changes" : "Delete Draft", role: .destructive) {
                 core.update(.deleteDraft(id: id))
                 dismiss()
             }
+        }
+        .alert(
+            "Delete this observation from observ.ing?",
+            isPresented: $confirmDeleteOccurrence
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Observation", role: .destructive) {
+                core.update(.deleteOccurrence(id: id))
+                dismiss()
+            }
+        } message: {
+            Text("Changes made here are discarded. If you're offline, it's deleted once "
+                + "you're back online.")
         }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { data in
@@ -334,6 +405,40 @@ struct DraftEditor: View {
     private func coordinate(_ draft: DraftView) -> CLLocationCoordinate2D? {
         guard let latitude = draft.latitude, let longitude = draft.longitude else { return nil }
         return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+/// A deletion waiting in the queue: which observation it deletes, how it's
+/// going, and a way to keep the observation after all.
+struct DeletionView: View {
+    @Environment(Core.self) private var core
+    @Environment(\.dismiss) private var dismiss
+    let draft: DraftView
+
+    var body: some View {
+        Form {
+            Section {
+                DraftRow(draft: draft)
+            } footer: {
+                if draft.status == .queued || draft.status == .uploading {
+                    Text("This observation will be deleted from observ.ing.")
+                }
+            }
+            Section {
+                if case .failed = draft.status {
+                    Button("Try Deleting Again", systemImage: "arrow.clockwise") {
+                        core.update(.submitDraft(id: draft.id))
+                    }
+                }
+                Button("Keep Observation") {
+                    core.update(.deleteDraft(id: draft.id))
+                    dismiss()
+                }
+            }
+            .disabled(draft.status == .uploading)
+        }
+        .navigationTitle("Delete Observation")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

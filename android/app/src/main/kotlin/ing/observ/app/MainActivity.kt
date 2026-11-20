@@ -76,6 +76,8 @@ fun ObservingTheme(content: @Composable () -> Unit) {
 }
 
 private const val EXPLORE_ROUTE = "explore"
+private const val OCCURRENCE_ROUTE = "occurrence?uri={uri}"
+private const val DRAFT_ROUTE = "draft/{id}"
 
 private const val TRANSITION_MILLIS = 300
 
@@ -107,12 +109,12 @@ fun App(core: Core) {
     ) {
         composable(EXPLORE_ROUTE) { ExploreScreen(core, navigation) }
         composable(
-            "occurrence?uri={uri}",
+            OCCURRENCE_ROUTE,
             arguments = listOf(navArgument("uri") { type = NavType.StringType }),
         ) { entry ->
             OccurrenceScreen(core, navigation, entry.arguments?.getString("uri").orEmpty())
         }
-        composable("draft/{id}") { entry ->
+        composable(DRAFT_ROUTE) { entry ->
             DraftScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
         }
         composable("draft/{id}/taxon") { entry ->
@@ -127,6 +129,14 @@ fun App(core: Core) {
 fun NavHostController.openOccurrence(uri: String) = navigate("occurrence?uri=${Uri.encode(uri)}")
 
 fun NavHostController.openDraft(id: String) = navigate("draft/$id")
+
+// A screen that closes itself when what it shows goes away can still be
+// composed while it fades out after being closed, and a plain pop then would
+// close the screen under it too. These pop only a screen still open.
+
+fun NavHostController.closeOccurrence() = popBackStack(OCCURRENCE_ROUTE, inclusive = true)
+
+fun NavHostController.closeDraft() = popBackStack(DRAFT_ROUTE, inclusive = true)
 
 @Composable
 fun Thumbnail(model: Any?, size: Dp = 56.dp) {

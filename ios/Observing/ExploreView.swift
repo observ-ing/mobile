@@ -533,6 +533,7 @@ struct TaxonLabel: View {
 /// opened. One that has left Explore shows on its own.
 struct OccurrencePager: View {
     @Environment(Core.self) private var core
+    @Environment(\.dismiss) private var dismiss
     let opened: OccurrenceView
     /// The one shown, which a swipe changes.
     @State private var shownURI: String?
@@ -592,6 +593,10 @@ struct OccurrencePager: View {
             }
         }
         .navigationDestination(item: $editing) { DraftEditor(id: $0.id) }
+        // Deleted in the editor, so there's nothing left to show.
+        .onChange(of: editing) {
+            if editing == nil && core.view.deleted.contains(shown.uri) { dismiss() }
+        }
     }
 }
 

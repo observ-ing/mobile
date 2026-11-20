@@ -177,6 +177,7 @@ impl Occurrence {
                 photo_url: None,
             }),
             status: crate::model::DraftStatus::Editing,
+            deleting: false,
             passthrough: crate::model::Passthrough {
                 organism_quantity: self.organism_quantity.clone(),
                 organism_quantity_type: self.organism_quantity_type.clone(),
@@ -280,6 +281,11 @@ pub fn bbox_url(base: &str, area: &Bbox) -> String {
 
 pub fn taxa_url(base: &str, query: &str) -> String {
     format!("{base}/api/taxa/search?q={}", encode(query))
+}
+
+/// Where an occurrence is deleted.
+pub fn occurrence_url(base: &str, uri: &str) -> String {
+    format!("{base}/api/occurrences/{}", encode(uri))
 }
 
 pub fn profile_feed_url(base: &str, did: &str) -> String {

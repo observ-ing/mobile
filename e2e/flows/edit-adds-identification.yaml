@@ -18,12 +18,7 @@ name: An edit's new identification shows before the server indexes it
       NAME: quercus agri
       RESULT: Coast Live Oak
 - tapOn: Upload
-# iOS returns to the detail screen, Android to Explore.
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - tapOn: Coast Live Oak
+# Back on the detail screen.
 - assertVisible: Observer
 - assertVisible: Coast Live Oak
 - tapOn: Edit

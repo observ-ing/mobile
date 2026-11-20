@@ -126,7 +126,13 @@ pub enum Event {
     /// Queue every saved draft that can be sent. Ones the server rejected
     /// are left for the user to fix and submit one by one.
     SubmitSaved,
+    /// Discard the draft, or, for a deletion, stop it.
     DeleteDraft {
+        id: String,
+    },
+    /// Turn an edit's draft into a deletion of the occurrence it edits,
+    /// queued like an upload. The occurrence is hidden at once.
+    DeleteOccurrence {
         id: String,
     },
     SyncNow,
@@ -195,6 +201,13 @@ pub enum Event {
     },
     #[serde(skip)]
     #[facet(skip)]
+    DeleteSent {
+        id: String,
+        #[facet(opaque)]
+        result: ApiResult<()>,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
     Stored,
 }
 
@@ -230,6 +243,9 @@ pub struct Model {
     /// Edits the server has saved but not yet indexed, shown in place of the
     /// server's older copies until it has.
     pub sent_edits: Vec<Occurrence>,
+    /// Occurrences deleted this session, left out of what the server sends
+    /// until it has indexed the deletion.
+    pub deleted: Vec<String>,
     pub taxon_query: String,
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
@@ -240,6 +256,8 @@ pub struct Model {
 pub struct DraftView {
     pub id: String,
     pub is_edit: bool,
+    /// It deletes the occurrence it was opened from rather than editing it.
+    pub deleting: bool,
     pub photos: Vec<String>,
     pub retained_images: Vec<RemoteImage>,
     pub latitude: Option<f64>,
@@ -287,6 +305,9 @@ pub struct ViewModel {
     pub filters: Filters,
     pub area: Option<Bbox>,
     pub mine: Vec<OccurrenceView>,
+    /// URIs of occurrences deleted or waiting to be, which the lists leave
+    /// out.
+    pub deleted: Vec<String>,
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
     pub explore_mode: ExploreMode,
@@ -300,13 +321,18 @@ fn api_result<T>(result: crux_http::Result<crux_http::Response<T>>) -> ApiResult
         Ok(mut response) => response
             .take_body()
             .ok_or_else(|| ApiError::Server("Empty response.".into())),
-        Err(HttpError::Http { code: 401, .. }) => Err(ApiError::Unauthorized),
-        Err(HttpError::Http { code, body, .. }) => Err(ApiError::Server(server_message(
-            code,
-            &String::from_utf8_lossy(&body),
-        ))),
-        Err(HttpError::Json(message)) => Err(ApiError::Server(message)),
-        Err(error) => Err(ApiError::Network(error.to_string())),
+        Err(error) => Err(api_error(error)),
+    }
+}
+
+fn api_error(error: HttpError) -> ApiError {
+    match error {
+        HttpError::Http { code: 401, .. } => ApiError::Unauthorized,
+        HttpError::Http { code, body, .. } => {
+            ApiError::Server(server_message(code, &String::from_utf8_lossy(&body)))
+        }
+        HttpError::Json(message) => ApiError::Server(message),
+        error => ApiError::Network(error.to_string()),
     }
 }
 
@@ -419,6 +445,39 @@ impl Model {
         }
     }
 
+    /// Whether the occurrence at `uri` has been deleted or is waiting to be.
+    fn hidden(&self, uri: &str) -> bool {
+        self.deleted.iter().any(|d| d == uri)
+            || self
+                .drafts
+                .iter()
+                .any(|d| d.deleting && d.remote_uri.as_deref() == Some(uri))
+    }
+
+    /// Save explore's results for viewing offline, unless they are limited
+    /// to one user: the cache is shown whatever the filters are, so they
+    /// would come back offline as everyone's, possibly under another
+    /// account.
+    fn save_explore_cache(&self) -> Command<Effect, Event> {
+        if self.observer().is_some() {
+            return Command::done();
+        }
+        let saved = OccurrenceList {
+            occurrences: self
+                .explore
+                .iter()
+                .take(CACHED_OCCURRENCES)
+                .cloned()
+                .collect(),
+            cursor: None,
+        };
+        KeyValue::set(
+            EXPLORE_CACHE_KEY,
+            serde_json::to_vec(&saved).unwrap_or_default(),
+        )
+        .then_send(|_| Event::Stored)
+    }
+
     /// The DID explore is limited to, when "Yours" is on and someone is
     /// signed in.
     fn observer(&self) -> Option<&str> {
@@ -428,20 +487,20 @@ impl Model {
             .map(|u| u.did.as_str())
     }
 
-    /// The draft with this id, unless it is mid-upload.
+    /// The draft with this id, unless it is mid-upload or a deletion.
     fn editable(&self, id: &str) -> Option<&Draft> {
-        self.drafts
-            .iter()
-            .find(|d| d.id == id && d.status != DraftStatus::Uploading)
+        self.drafts.iter().find(|d| d.id == id && d.is_editable())
     }
 
-    /// Change a draft that is not mid-upload, then save.
-    fn edit(&mut self, id: &str, change: impl FnOnce(&mut Draft)) -> Command<Effect, Event> {
-        let Some(draft) = self
-            .drafts
+    fn editable_mut(&mut self, id: &str) -> Option<&mut Draft> {
+        self.drafts
             .iter_mut()
-            .find(|d| d.id == id && d.status != DraftStatus::Uploading)
-        else {
+            .find(|d| d.id == id && d.is_editable())
+    }
+
+    /// Change a draft that is not mid-upload or a deletion, then save.
+    fn edit(&mut self, id: &str, change: impl FnOnce(&mut Draft)) -> Command<Effect, Event> {
+        let Some(draft) = self.editable_mut(id) else {
             return Command::done();
         };
         change(draft);
@@ -472,6 +531,18 @@ impl Model {
         else {
             return Command::done();
         };
+        if draft.deleting {
+            let Some(uri) = &draft.remote_uri else {
+                return Command::done();
+            };
+            draft.status = DraftStatus::Uploading;
+            let id = draft.id.clone();
+            return Http::delete(api::occurrence_url(&self.base_url, uri))
+                .header("authorization", format!("Bearer {token}"))
+                .build()
+                .map(|result| result.map(|_| ()).map_err(api_error))
+                .then_send(move |result| Event::DeleteSent { id, result });
+        }
         let Some(json) = api::occurrence_body(draft) else {
             draft.status = DraftStatus::Editing;
             return Command::done();
@@ -649,6 +720,7 @@ impl App for Observing {
                     remarks: String::new(),
                     taxon: None,
                     status: DraftStatus::Editing,
+                    deleting: false,
                     passthrough: Default::default(),
                 });
                 let locate = if located.is_none() && use_device_location {
@@ -663,6 +735,9 @@ impl App for Observing {
                 Command::all([locate, model.persist_drafts(), render()])
             }
             Event::EditOccurrence { id, uri } => {
+                if model.hidden(&uri) {
+                    return Command::done();
+                }
                 // An edit not yet sent holds changes the server doesn't have,
                 // so pick it up again, under the id the shell is opening.
                 if let Some(unsent) = model.drafts.iter_mut().find(|d| {
@@ -729,11 +804,7 @@ impl App for Observing {
                 let Some(fix) = fix else {
                     return Command::done();
                 };
-                let Some(draft) = model
-                    .drafts
-                    .iter_mut()
-                    .find(|d| d.id == id && d.status != DraftStatus::Uploading)
-                else {
+                let Some(draft) = model.editable_mut(&id) else {
                     return Command::done();
                 };
                 // A fix can take a while. If the user has set a location by
@@ -752,7 +823,9 @@ impl App for Observing {
                 let Some(draft) = model.drafts.iter_mut().find(|d| d.id == id) else {
                     return Command::done();
                 };
-                if !draft.can_submit() || draft.status == DraftStatus::Uploading {
+                // A deletion sends no fields, so needs no coordinates.
+                let sendable = draft.can_submit() || draft.deleting;
+                if !sendable || draft.status == DraftStatus::Uploading {
                     return Command::done();
                 }
                 draft.status = DraftStatus::Queued;
@@ -782,6 +855,59 @@ impl App for Observing {
                     model.persist_drafts(),
                     render(),
                 ])
+            }
+            Event::DeleteOccurrence { id } => {
+                let Some(draft) = model.editable_mut(&id).filter(|d| d.remote_uri.is_some()) else {
+                    return Command::done();
+                };
+                // Photos added to the edit would never be sent.
+                let photos = std::mem::take(&mut draft.photos);
+                draft.deleting = true;
+                draft.status = DraftStatus::Queued;
+                let sync = model.sync();
+                Command::all([
+                    Model::delete_photos(photos),
+                    sync,
+                    model.persist_drafts(),
+                    render(),
+                ])
+            }
+            Event::DeleteSent { id, result } => {
+                let Some(index) = model.drafts.iter().position(|d| d.id == id) else {
+                    return Command::done();
+                };
+                let mut commands = vec![];
+                let mut keep_syncing = true;
+                match result {
+                    Ok(()) => {
+                        let draft = model.drafts.remove(index);
+                        if let Some(uri) = draft.remote_uri {
+                            model.explore.retain(|o| o.uri != uri);
+                            model.mine.retain(|o| o.uri != uri);
+                            model.sent_edits.retain(|o| o.uri != uri);
+                            model.deleted.push(uri);
+                        }
+                        commands.push(model.save_explore_cache());
+                    }
+                    Err(ApiError::Unauthorized) => {
+                        model.drafts[index].status = DraftStatus::Queued;
+                        commands.push(model.sign_out());
+                    }
+                    Err(ApiError::Server(message)) => {
+                        model.drafts[index].status = DraftStatus::Failed(message);
+                    }
+                    // As with an upload, wait for the connection or the user.
+                    Err(ApiError::Network(_)) => {
+                        model.drafts[index].status = DraftStatus::Queued;
+                        keep_syncing = false;
+                    }
+                }
+                if keep_syncing {
+                    commands.push(model.sync());
+                }
+                commands.push(model.persist_drafts());
+                commands.push(render());
+                Command::all(commands)
             }
             Event::SyncNow => {
                 let sync = model.sync();
@@ -936,6 +1062,7 @@ impl App for Observing {
                     }
                 };
                 let mut occurrences = list.occurrences;
+                occurrences.retain(|o| !model.deleted.contains(&o.uri));
                 if model.area.is_some() {
                     let observer = model.observer();
                     occurrences.retain(|o| o.matches(&model.filters, observer));
@@ -952,27 +1079,7 @@ impl App for Observing {
                 model.show_sent_edits(&fetched);
                 model.explore_loaded = true;
                 model.explore_from_cache = false;
-                // The cache is shown whatever the filters are, so results
-                // limited to one user would come back offline as everyone's,
-                // possibly under another account.
-                if model.observer().is_some() {
-                    return render();
-                }
-                let saved = OccurrenceList {
-                    occurrences: model
-                        .explore
-                        .iter()
-                        .take(CACHED_OCCURRENCES)
-                        .cloned()
-                        .collect(),
-                    cursor: None,
-                };
-                let cache = KeyValue::set(
-                    EXPLORE_CACHE_KEY,
-                    serde_json::to_vec(&saved).unwrap_or_default(),
-                )
-                .then_send(|_| Event::Stored);
-                Command::all([cache, render()])
+                Command::all([model.save_explore_cache(), render()])
             }
             Event::ExploreCacheLoaded(bytes) => {
                 let Some(saved) =
@@ -990,7 +1097,8 @@ impl App for Observing {
             }
             Event::LoadMine => model.load_mine(),
             Event::GotMine(result) => {
-                if let Ok(list) = result {
+                if let Ok(mut list) = result {
+                    list.occurrences.retain(|o| !model.deleted.contains(&o.uri));
                     // Explore can hold older copies of the same occurrences.
                     for shown in &mut model.explore {
                         if let Some(fresh) = list.occurrences.iter().find(|o| o.uri == shown.uri) {
@@ -1103,6 +1211,7 @@ impl App for Observing {
                 .map(|d| DraftView {
                     id: d.id.clone(),
                     is_edit: d.remote_uri.is_some(),
+                    deleting: d.deleting,
                     photos: d.photos.clone(),
                     retained_images: d
                         .retained_images
@@ -1125,6 +1234,7 @@ impl App for Observing {
             explore: model
                 .explore
                 .iter()
+                .filter(|o| !model.hidden(&o.uri))
                 .map(|o| model.occurrence_view(o))
                 .collect(),
             explore_loading: model.explore_loading,
@@ -1138,7 +1248,20 @@ impl App for Observing {
             mine: model
                 .mine
                 .iter()
+                .filter(|o| !model.hidden(&o.uri))
                 .map(|o| model.occurrence_view(o))
+                .collect(),
+            deleted: model
+                .deleted
+                .iter()
+                .cloned()
+                .chain(
+                    model
+                        .drafts
+                        .iter()
+                        .filter(|d| d.deleting)
+                        .filter_map(|d| d.remote_uri.clone()),
+                )
                 .collect(),
             taxon_results: model.taxon_results.clone(),
         }

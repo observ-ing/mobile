@@ -82,7 +82,8 @@ adb shell am start -S -n ing.observ.app/.MainActivity \
 - **Offline recording.** A new observation is a draft held by the core and
   saved to the device on every change. Photos are copied into app storage as
   JPEGs. Submitting a draft queues it; the queue uploads one draft at a time
-  whenever the device is online and signed in.
+  whenever the device is online and signed in. Deleting an observation
+  queues the deletion the same way and hides the observation at once.
 - **Sign-in.** observ.ing accepts its session token as a Bearer header but
   only issues it as a cookie, so the app shows the sign-in in a web view and
   reads the `session` cookie afterwards.
