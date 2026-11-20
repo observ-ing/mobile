@@ -63,6 +63,12 @@ private final class CardFrames {
     var atPinchStart: [String: CGRect] = [:]
     /// How far the grid is scrolled.
     var offset: CGFloat = 0
+    /// How far the grid's content is inset under the top toolbar.
+    var insetTop: CGFloat = 0
+
+    /// How far the grid is scrolled from the top of its content, as
+    /// ScrollPosition counts it, rather than from under the toolbar.
+    var scrolled: CGFloat { offset + insetTop }
 
     /// The card that was at `point` when the pinch started.
     func card(at point: CGPoint) -> String? {
@@ -90,6 +96,8 @@ struct ExploreGrid<Notices: View>: View {
     /// Opens an occurrence. The grid's cards are buttons rather than
     /// navigation links, so a tap that ends a pinch can be ignored.
     let onOpen: (OccurrenceView) -> Void
+    /// Where the grid was left, shared with the list.
+    let scroll: ExploreScroll
     @ViewBuilder let notices: Notices
 
     @State private var viewport = CGSize.zero
@@ -211,6 +219,22 @@ struct ExploreGrid<Notices: View>: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, offset in
             frames.offset = offset
         }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, inset in
+            frames.insetTop = inset
+        }
+        .onScrollPhaseChange { old, new in
+            guard ScrollPhase.userScrollEnded(from: old, to: new) else { return }
+            // The grid's frame starts below the top toolbar, though its
+            // content scrolls under it.
+            scroll.top = ExploreScroll.top(
+                of: core.view.explore.map(\.uri),
+                frames: frames.frames,
+                visibleTop: origin.y
+            )
+            scroll.gridTop = scroll.top
+            scroll.gridOffset = frames.scrolled
+        }
+        .task { await lineUp() }
         .background(size == .large || size == .extraLarge
             ? Color(.systemGroupedBackground)
             : Color(.systemBackground))
@@ -309,7 +333,7 @@ struct ExploreGrid<Notices: View>: View {
                         core.update(.setGridSize(chosen))
                     }
                     Task { @MainActor in
-                        if let card { await center(card) }
+                        if let card { await reveal(card, anchor: .center) }
                         withAnimation(.easeInOut(duration: 0.2)) { fade = 1 }
                     }
                     return
@@ -336,7 +360,7 @@ struct ExploreGrid<Notices: View>: View {
                     // Bring the card that was under the fingers to the
                     // middle. The cards stay drawn where they were, whatever
                     // the scroll.
-                    if let card { await center(card) }
+                    if let card { await reveal(card, anchor: .center) }
                     guard morph?.id == next.id else { return }
                     // Then move every card to its new place.
                     withAnimation(.spring(duration: 0.45, bounce: 0.1)) {
@@ -348,17 +372,33 @@ struct ExploreGrid<Notices: View>: View {
             }
     }
 
-    /// Scrolls `card` to the middle of the screen once a new size has laid
+    /// Back to where the grid was left, or, if the list has been scrolled
+    /// since, to the occurrence at the top of the list. See ExploreScroll.
+    private func lineUp() async {
+        guard let top = scroll.top else { return }
+        if scroll.gridTop == top, let offset = scroll.gridOffset {
+            try? await Task.sleep(for: .milliseconds(16))
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { position.scrollTo(y: offset) }
+            return
+        }
+        await reveal(top, anchor: .top)
+        scroll.gridTop = top
+        scroll.gridOffset = frames.scrolled
+    }
+
+    /// Scrolls `card` to `anchor` on screen, as once a new size has laid
     /// out. The lazy grid places a card it hasn't made yet by estimate, so
     /// this scrolls again, a frame apart, until a scroll no longer moves the
-    /// grid: the card is in the middle, or the list can't go any further.
-    private func center(_ card: String) async {
+    /// grid: the card is in place, or the list can't go any further.
+    private func reveal(_ card: String, anchor: UnitPoint) async {
         var instant = Transaction()
         instant.disablesAnimations = true
         var last: CGFloat?
         for _ in 0..<6 {
             try? await Task.sleep(for: .milliseconds(16))
-            withTransaction(instant) { position.scrollTo(id: card, anchor: .center) }
+            withTransaction(instant) { position.scrollTo(id: card, anchor: anchor) }
             try? await Task.sleep(for: .milliseconds(16))
             if let last, abs(frames.offset - last) < 0.5 { return }
             last = frames.offset

@@ -23,9 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -136,12 +136,16 @@ private val GridSize.gap: Dp
  * stays in view.
  */
 @Composable
-fun ExploreGrid(core: Core, navigation: NavHostController, contentPadding: PaddingValues) {
+fun ExploreGrid(
+    core: Core,
+    navigation: NavHostController,
+    contentPadding: PaddingValues,
+    grid: LazyGridState,
+) {
     val view = core.view
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val grid = rememberLazyGridState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val size = view.gridSize.resolved(maxWidth)
         val bigger = steps.getOrNull(steps.indexOf(size) + 1)

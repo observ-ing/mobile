@@ -18,6 +18,10 @@ struct ExploreView: View {
     @State private var captured: String?
     @State private var visibleArea: Bbox?
     @State private var selected: OccurrenceView?
+    /// Where the grid and the list were left, so switching between them
+    /// keeps the same occurrences in view.
+    @State private var scroll = ExploreScroll()
+    @State private var rows = RowFrames()
 
     /// "Yours" has its own menu, so it doesn't count here.
     private var hasFilters: Bool {
@@ -243,30 +247,62 @@ struct ExploreView: View {
     }
 
     private var grid: some View {
-        ExploreGrid(onOpen: { selected = $0 }) { notices }
+        ExploreGrid(onOpen: { selected = $0 }, scroll: scroll) { notices }
             .overlay { emptyState }
     }
 
     private var list: some View {
-        List {
-            notices
-            ForEach(core.view.explore, id: \.uri) { occurrence in
-                NavigationLink(value: occurrence) {
-                    OccurrenceRow(occurrence: occurrence)
+        ScrollViewReader { proxy in
+            List {
+                notices
+                ForEach(core.view.explore, id: \.uri) { occurrence in
+                    NavigationLink(value: occurrence) {
+                        OccurrenceRow(occurrence: occurrence)
+                    }
+                    .onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .global)
+                    } action: { frame in
+                        rows.frames[occurrence.uri] = frame
+                    }
+                    .onDisappear { [rows] in rows.frames[occurrence.uri] = nil }
+                }
+                if core.view.canLoadMore {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                    .onAppear { core.update(.loadMoreExplore) }
                 }
             }
-            if core.view.canLoadMore {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
+            .listStyle(.plain)
+            .refreshable { core.update(.refreshExplore) }
+            .overlay { emptyState }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                rows.originY = $0
+            }
+            .onScrollPhaseChange { old, new in
+                guard ScrollPhase.userScrollEnded(from: old, to: new) else { return }
+                scroll.top = ExploreScroll.top(
+                    of: core.view.explore.map(\.uri),
+                    frames: rows.frames,
+                    // The list's frame starts below the top toolbar, though
+                    // its rows scroll under it.
+                    visibleTop: rows.originY
+                )
+            }
+            // The list's offset can't be set, so it lines up the occurrence
+            // at the top, once it has laid out.
+            .task {
+                guard let top = scroll.top else { return }
+                // Again a frame later, once rows placed by estimate have
+                // been measured.
+                for _ in 0..<2 {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    proxy.scrollTo(top, anchor: .top)
                 }
-                .onAppear { core.update(.loadMoreExplore) }
             }
         }
-        .listStyle(.plain)
-        .refreshable { core.update(.refreshExplore) }
-        .overlay { emptyState }
     }
 
     /// The map runs under both toolbars, like the list does; the search

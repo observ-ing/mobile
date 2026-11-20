@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -165,6 +166,8 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     var showAccount by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
     val view = core.view
+    val scroll = rememberExploreScroll()
+    LaunchedEffect(view.exploreMode) { scroll.show(view.exploreMode) }
     // "Yours" has its own menu, so it doesn't count here.
     val filtered = view.filters.run { taxon != null || startDate != null || endDate != null }
     val sources = rememberPhotoSources(core) { photos, fromCamera ->
@@ -183,8 +186,8 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     // it the window's default white shows wherever the list doesn't draw.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when (view.exploreMode) {
-            ExploreMode.GRID -> ExploreGrid(core, navigation, contentPadding)
-            ExploreMode.LIST -> ExploreList(core, navigation, contentPadding)
+            ExploreMode.GRID -> ExploreGrid(core, navigation, contentPadding, scroll.grid)
+            ExploreMode.LIST -> ExploreList(core, navigation, contentPadding, scroll.list)
             ExploreMode.MAP -> ExploreMap(core, navigation, contentPadding)
         }
         // One shadow for everything floating over the content. Their defaults
@@ -571,10 +574,15 @@ fun ExploreNotices(core: Core) {
 }
 
 @Composable
-private fun ExploreList(core: Core, navigation: NavHostController, contentPadding: PaddingValues) {
+private fun ExploreList(
+    core: Core,
+    navigation: NavHostController,
+    contentPadding: PaddingValues,
+    state: LazyListState,
+) {
     val view = core.view
     ExploreFeed(core, contentPadding) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding) {
             item { ExploreNotices(core) }
             items(view.explore, key = { it.uri }) { occurrence ->
                 OccurrenceItem(
