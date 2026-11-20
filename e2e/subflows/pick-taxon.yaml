@@ -1,16 +1,7 @@
-# From a draft's editor, search for NAME and pick RESULT.
+# From a draft's editor, search for NAME and pick RESULT. The search field
+# takes focus on its own, so the name goes straight in.
 appId: ing.observ.app
 ---
 - tapOn: Species
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - tapOn: Name
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - tapOn: Species name
 - inputText: ${NAME}
 - tapOn: ${RESULT}

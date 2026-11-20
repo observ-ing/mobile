@@ -342,6 +342,7 @@ struct TaxonSearch: View {
     @Environment(\.dismiss) private var dismiss
     let draftID: String
     @State private var query = ""
+    @FocusState private var searching: Bool
 
     var body: some View {
         List {
@@ -374,7 +375,10 @@ struct TaxonSearch: View {
             text: $query, placement: .navigationBarDrawer(displayMode: .always),
             prompt: "Name"
         )
+        .searchFocused($searching)
         .autocorrectionDisabled()
+        // Picking a species means typing its name, so start there.
+        .onAppear { searching = true }
         .onChange(of: query) { core.update(.searchTaxa(query: query)) }
         .onDisappear { core.update(.searchTaxa(query: "")) }
     }

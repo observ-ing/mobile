@@ -68,6 +68,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -524,7 +526,10 @@ private fun RemovablePhoto(model: Any, onRemove: () -> Unit) {
 @Composable
 fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
     var query by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
     DisposableEffect(Unit) { onDispose { core.update(Event.SearchTaxa("")) } }
+    // Picking a species means typing its name, so start there.
+    LaunchedEffect(Unit) { focus.requestFocus() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -537,7 +542,10 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
                         },
                         placeholder = { Text("Species name") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(end = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 16.dp)
+                            .focusRequester(focus),
                     )
                 },
                 navigationIcon = {
