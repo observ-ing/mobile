@@ -97,7 +97,7 @@ struct DraftSheet: View {
 
     var body: some View {
         NavigationStack {
-            DraftEditor(id: id)
+            DraftEditor(id: id, unsaved: true)
         }
     }
 }
@@ -175,6 +175,11 @@ struct DraftEditor: View {
     @Environment(Core.self) private var core
     @Environment(\.dismiss) private var dismiss
     let id: String
+    /// Started in this editor, a new observation or an edit of one, so kept
+    /// only by Save or Upload. Leaving any other way asks to delete it or
+    /// discard its changes, as those buttons do, unless there is nothing to
+    /// lose.
+    var unsaved = false
     @State private var remarks = ""
     @State private var loaded = false
     @State private var showCamera = false
@@ -297,7 +302,7 @@ struct DraftEditor: View {
                 HStack(spacing: 12) {
                     if draft.isEdit {
                         Button {
-                            confirmDelete = true
+                            discard(draft)
                         } label: {
                             Label("Discard Changes", systemImage: "arrow.uturn.backward")
                                 // Inside a button, .primary would be the tint's.
@@ -327,7 +332,21 @@ struct DraftEditor: View {
         .disabled(draft.status == .uploading)
         .navigationTitle(draft.isEdit ? "Edit Observation" : "New Observation")
         .navigationBarTitleDisplayMode(.inline)
+        // Swiping the sheet away, or back, would leave without asking.
+        .interactiveDismissDisabled(unsaved)
+        .navigationBarBackButtonHidden(unsaved)
         .toolbar {
+            if unsaved {
+                // A new observation is a sheet, so it's cancelled; an edit is
+                // pushed, so it has a back button.
+                ToolbarItem(placement: draft.isEdit ? .topBarLeading : .cancellationAction) {
+                    if draft.isEdit {
+                        Button("Back", systemImage: "chevron.backward") { discard(draft) }
+                    } else {
+                        Button("Cancel", systemImage: "xmark") { discard(draft) }
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     core.update(.submitDraft(id: id))
@@ -399,6 +418,17 @@ struct DraftEditor: View {
                 remarks = draft.remarks
                 loaded = true
             }
+        }
+    }
+
+    /// Delete the draft or discard its changes, asking first unless there is
+    /// nothing to lose.
+    private func discard(_ draft: DraftView) {
+        if draft.hasChanges {
+            confirmDelete = true
+        } else {
+            core.update(.deleteDraft(id: id))
+            dismiss()
         }
     }
 

@@ -1,6 +1,7 @@
 package ing.observ.app
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -322,7 +323,12 @@ private fun DraftItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
+fun DraftScreen(
+    core: Core,
+    navigation: NavHostController,
+    id: String,
+    unsaved: Boolean = false,
+) {
     val draft = core.view.drafts.firstOrNull { it.id == id }
     if (draft == null) {
         // Uploaded or deleted while this screen was open.
@@ -340,6 +346,17 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
     var pickTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmDeleteOccurrence by remember { mutableStateOf(false) }
+    // Delete the draft or discard its changes, asking first unless there
+    // is nothing to lose. The screen closes itself once the draft is gone.
+    fun discard() {
+        if (draft.hasChanges) confirmDelete = true else core.update(Event.DeleteDraft(id))
+    }
+    // A draft started here is kept only by Save or Upload, so leaving any
+    // other way discards it.
+    fun leave() {
+        if (unsaved) discard() else navigation.popBackStack()
+    }
+    BackHandler(enabled = unsaved) { leave() }
     val sources = rememberPhotoSources(core) { photos, _ -> core.update(Event.AddPhotos(id, photos)) }
     val observed = (Dates.parse(draft.eventDate) ?: OffsetDateTime.now())
         .atZoneSameInstant(ZoneId.systemDefault())
@@ -351,7 +368,7 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
             TopAppBar(
                 title = { Text(if (draft.isEdit) "Edit observation" else "New observation") },
                 navigationIcon = {
-                    IconButton(onClick = { navigation.popBackStack() }) {
+                    IconButton(onClick = { leave() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 },
@@ -527,7 +544,7 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
             ) {
                 if (draft.isEdit) {
                     OutlinedButton(
-                        onClick = { confirmDelete = true },
+                        onClick = { discard() },
                         enabled = !uploading,
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.onSurface,

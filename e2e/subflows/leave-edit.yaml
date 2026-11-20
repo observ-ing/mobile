@@ -1,0 +1,13 @@
+# Leave an edit without saving, by the back button.
+appId: ing.observ.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Back
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back

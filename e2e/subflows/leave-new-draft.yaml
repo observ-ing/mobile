@@ -1,0 +1,14 @@
+# Leave a new observation's editor without saving: Cancel on iOS, where it
+# is a sheet, and the system back on Android.
+appId: ing.observ.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Cancel
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back

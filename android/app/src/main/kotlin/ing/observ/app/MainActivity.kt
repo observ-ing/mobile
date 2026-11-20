@@ -77,7 +77,11 @@ fun ObservingTheme(content: @Composable () -> Unit) {
 
 private const val EXPLORE_ROUTE = "explore"
 private const val OCCURRENCE_ROUTE = "occurrence?uri={uri}"
-private const val DRAFT_ROUTE = "draft/{id}"
+/**
+ * `unsaved` marks a draft started in this editor, a new observation or an
+ * edit of one, which is kept only by Save or Upload.
+ */
+private const val DRAFT_ROUTE = "draft/{id}?unsaved={unsaved}"
 
 private const val TRANSITION_MILLIS = 300
 
@@ -114,8 +118,21 @@ fun App(core: Core) {
         ) { entry ->
             OccurrenceScreen(core, navigation, entry.arguments?.getString("uri").orEmpty())
         }
-        composable(DRAFT_ROUTE) { entry ->
-            DraftScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
+        composable(
+            DRAFT_ROUTE,
+            arguments = listOf(
+                navArgument("unsaved") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
+        ) { entry ->
+            DraftScreen(
+                core,
+                navigation,
+                entry.arguments?.getString("id").orEmpty(),
+                unsaved = entry.arguments?.getBoolean("unsaved") == true,
+            )
         }
         composable("draft/{id}/taxon") { entry ->
             TaxonScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
@@ -129,6 +146,9 @@ fun App(core: Core) {
 fun NavHostController.openOccurrence(uri: String) = navigate("occurrence?uri=${Uri.encode(uri)}")
 
 fun NavHostController.openDraft(id: String) = navigate("draft/$id")
+
+/** Open a draft just started, which Back offers to discard. */
+fun NavHostController.openUnsavedDraft(id: String) = navigate("draft/$id?unsaved=true")
 
 // A screen that closes itself when what it shows goes away can still be
 // composed while it fades out after being closed, and a plain pop then would

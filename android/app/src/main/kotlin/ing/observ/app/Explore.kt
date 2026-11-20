@@ -166,7 +166,7 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
     // "Yours" has its own menu, so it doesn't count here.
     val filtered = view.filters.run { taxon != null || startDate != null || endDate != null }
     val sources = rememberPhotoSources(core) { photos, fromCamera ->
-        navigation.openDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
+        navigation.openUnsavedDraft(core.newDraft(photos, useDeviceLocation = fromCamera))
     }
     // The user's own occurrences, which editing starts from and which
     // refresh older copies in explore.
@@ -382,7 +382,7 @@ fun ExploreScreen(core: Core, navigation: NavHostController) {
             FloatingActionButtonMenuItem(
                 onClick = {
                     showAddMenu = false
-                    navigation.openDraft(
+                    navigation.openUnsavedDraft(
                         core.newDraft(emptyList(), useDeviceLocation = true),
                     )
                 },
@@ -801,7 +801,7 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
                         IconButton(onClick = {
                             val id = UUID.randomUUID().toString()
                             core.update(Event.EditOccurrence(id, occurrence.uri))
-                            navigation.openDraft(id)
+                            navigation.openUnsavedDraft(id)
                         }) { Icon(Icons.Filled.Edit, "Edit") }
                     }
                 },

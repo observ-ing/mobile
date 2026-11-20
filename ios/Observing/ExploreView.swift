@@ -592,7 +592,7 @@ struct OccurrencePager: View {
                 }
             }
         }
-        .navigationDestination(item: $editing) { DraftEditor(id: $0.id) }
+        .navigationDestination(item: $editing) { DraftEditor(id: $0.id, unsaved: true) }
         // Deleted in the editor, so there's nothing left to show.
         .onChange(of: editing) {
             if editing == nil && core.view.deleted.contains(shown.uri) { dismiss() }

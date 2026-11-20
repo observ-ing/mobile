@@ -1665,3 +1665,34 @@ fn only_an_occurrence_on_the_server_can_be_deleted() {
     assert!(!draft.deleting);
     assert_eq!(draft.status, DraftStatus::Editing);
 }
+
+#[test]
+fn an_edit_has_changes_only_while_it_differs_from_the_occurrence() {
+    let mut shell = editing_an_occurrence(true);
+    assert!(!shell.view().drafts[0].has_changes);
+
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "moved".into(),
+    });
+    assert!(shell.view().drafts[0].has_changes);
+
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "on the ridge".into(),
+    });
+    assert!(!shell.view().drafts[0].has_changes);
+
+    shell.send(Event::AddPhotos {
+        id: "e1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    assert!(shell.view().drafts[0].has_changes);
+}
+
+#[test]
+fn a_new_draft_always_has_changes() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    assert!(shell.view().drafts[0].has_changes);
+}

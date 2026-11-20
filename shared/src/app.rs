@@ -258,6 +258,9 @@ pub struct DraftView {
     pub is_edit: bool,
     /// It deletes the occurrence it was opened from rather than editing it.
     pub deleting: bool,
+    /// It holds something the server doesn't: always for a new occurrence,
+    /// and for an edit, a difference from the occurrence as last loaded.
+    pub has_changes: bool,
     pub photos: Vec<String>,
     pub retained_images: Vec<RemoteImage>,
     pub latitude: Option<f64>,
@@ -443,6 +446,25 @@ impl Model {
                 shown.clone_from(copy);
             }
         }
+    }
+
+    /// Whether `draft` holds anything the server doesn't. An edit of an
+    /// occurrence no longer loaded counts as changed, to be safe.
+    fn has_changes(&self, draft: &Draft) -> bool {
+        let Some(uri) = &draft.remote_uri else {
+            return true;
+        };
+        let Some(occurrence) = self
+            .mine
+            .iter()
+            .chain(&self.explore)
+            .find(|o| &o.uri == uri)
+        else {
+            return true;
+        };
+        let mut unchanged = occurrence.to_draft(draft.id.clone());
+        unchanged.status = draft.status.clone();
+        unchanged != *draft
     }
 
     /// Whether the occurrence at `uri` has been deleted or is waiting to be.
@@ -1212,6 +1234,7 @@ impl App for Observing {
                     id: d.id.clone(),
                     is_edit: d.remote_uri.is_some(),
                     deleting: d.deleting,
+                    has_changes: model.has_changes(d),
                     photos: d.photos.clone(),
                     retained_images: d
                         .retained_images

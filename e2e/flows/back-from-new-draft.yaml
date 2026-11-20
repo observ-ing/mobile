@@ -1,0 +1,26 @@
+# Leaving a new observation without Save or Upload asks to delete it, as
+# Delete Draft does, and keeps nothing once confirmed.
+appId: ing.observ.app
+name: Leaving a new observation without saving deletes it
+---
+- runScript:
+    file: ../scripts/reset.js
+- runFlow: ../subflows/launch-signed-in.yaml
+- runFlow: ../subflows/new-draft-without-photo.yaml
+- runFlow: ../subflows/leave-new-draft.yaml
+- assertVisible: Delete this draft and its photos\?
+- tapOn: Cancel
+- assertVisible: New [Oo]bservation
+- runFlow: ../subflows/leave-new-draft.yaml
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Delete Draft
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Delete
+- assertVisible: Explore|Add [Oo]bservation
+- assertNotVisible: .*to upload.*
