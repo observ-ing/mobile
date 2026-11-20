@@ -1,0 +1,31 @@
+# On the detail screen, a swipe left shows the next occurrence in Explore
+# and a swipe right the previous one.
+appId: ing.observ.app
+name: The detail screen swipes between occurrences
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [
+          {"rkey": "one", "scientificName": "Quercus agrifolia"},
+          {"rkey": "two", "scientificName": "Quercus lobata"},
+          {"rkey": "three", "scientificName": "Sciurus griseus"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Valley Oak
+- assertVisible: Quercus lobata
+# Clear of the screen's left edge, where iOS starts going back.
+- swipe:
+    start: 80%,60%
+    end: 20%,60%
+- assertVisible: Sciurus griseus
+- assertNotVisible: Quercus lobata
+- swipe:
+    start: 20%,60%
+    end: 80%,60%
+- assertVisible: Quercus lobata
+- swipe:
+    start: 20%,60%
+    end: 80%,60%
+- assertVisible: Quercus agrifolia
+- assertNotVisible: Quercus lobata

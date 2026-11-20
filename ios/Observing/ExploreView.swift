@@ -88,8 +88,8 @@ struct ExploreView: View {
                     open(core.newDraft(photos: photos, useDeviceLocation: false))
                 }
             }
-            .navigationDestination(for: OccurrenceView.self) { OccurrenceDetail(occurrence: $0) }
-            .navigationDestination(item: $selected) { OccurrenceDetail(occurrence: $0) }
+            .navigationDestination(for: OccurrenceView.self) { OccurrencePager(opened: $0) }
+            .navigationDestination(item: $selected) { OccurrencePager(opened: $0) }
             .navigationDestination(for: DraftRoute.self) { DraftEditor(id: $0.id) }
             // The user's own occurrences, which editing starts from and
             // which refresh older copies in explore.
@@ -529,10 +529,75 @@ struct TaxonLabel: View {
     }
 }
 
+/// Explore's occurrences a swipe apart, like cards, starting at the one
+/// opened. One that has left Explore shows on its own.
+struct OccurrencePager: View {
+    @Environment(Core.self) private var core
+    let opened: OccurrenceView
+    /// The one shown, which a swipe changes.
+    @State private var shownURI: String?
+    /// The one shown as it last was in the core, in case it leaves both lists.
+    @State private var lastShown: OccurrenceView?
+    @State private var editing: DraftRoute?
+
+    init(opened: OccurrenceView) {
+        self.opened = opened
+        _shownURI = State(initialValue: opened.uri)
+    }
+
+    private var shown: OccurrenceView {
+        let uri = shownURI ?? opened.uri
+        return (core.view.explore + core.view.mine).first { $0.uri == uri }
+            ?? lastShown ?? opened
+    }
+
+    private var pages: [OccurrenceView] {
+        let explore = core.view.explore
+        return explore.contains { $0.uri == shown.uri } ? explore : [shown]
+    }
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 16) {
+                ForEach(pages, id: \.uri) { occurrence in
+                    OccurrenceDetail(occurrence: occurrence)
+                        .containerRelativeFrame(.horizontal)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne))
+        .scrollPosition(id: $shownURI)
+        .scrollIndicators(.hidden)
+        // The gap between cards in the lists' color, not a stripe of white.
+        .background(Color(.systemGroupedBackground))
+        .onChange(of: shownURI) {
+            lastShown = shown
+            // Load more before the swiping runs out, as the list does at its end.
+            let explore = core.view.explore
+            if core.view.canLoadMore,
+               let index = explore.firstIndex(where: { $0.uri == shownURI }),
+               index >= explore.count - 3 {
+                core.update(.loadMoreExplore)
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if shown.isMine {
+                Button("Edit") {
+                    let id = UUID().uuidString
+                    core.update(.editOccurrence(id: id, uri: shown.uri))
+                    editing = DraftRoute(id: id)
+                }
+            }
+        }
+        .navigationDestination(item: $editing) { DraftEditor(id: $0.id) }
+    }
+}
+
 struct OccurrenceDetail: View {
     @Environment(Core.self) private var core
     let occurrence: OccurrenceView
-    @State private var editing: DraftRoute?
     /// The photo shown, here and full screen.
     @State private var photo = 0
     @State private var viewingPhotos = false
@@ -589,17 +654,6 @@ struct OccurrenceDetail: View {
         .fullScreenCover(isPresented: $viewingPhotos) {
             PhotoViewer(urls: shown.imageUrls, page: $photo)
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if shown.isMine {
-                Button("Edit") {
-                    let id = UUID().uuidString
-                    core.update(.editOccurrence(id: id, uri: shown.uri))
-                    editing = DraftRoute(id: id)
-                }
-            }
-        }
-        .navigationDestination(item: $editing) { DraftEditor(id: $0.id) }
     }
 
     /// The photos a swipe apart, each opening full screen when tapped.

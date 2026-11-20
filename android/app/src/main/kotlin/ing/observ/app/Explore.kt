@@ -112,8 +112,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -760,11 +762,31 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
+    val explore = core.view.explore
+    // The one shown, which starts as the one opened and changes with a swipe.
+    var shownUri by rememberSaveable(uri) { mutableStateOf(uri) }
     // The core's current copy, which changes when an edit is saved, else the
-    // one opened if it has since left both lists.
-    val current = (core.view.explore + core.view.mine).firstOrNull { it.uri == uri }
-    val opened = remember(uri) { current }
-    val occurrence = current ?: opened
+    // one shown if it has since left both lists.
+    val current = (explore + core.view.mine).firstOrNull { it.uri == shownUri }
+    val remembered = remember(shownUri) { current }
+    val occurrence = current ?: remembered
+    // Explore's occurrences a swipe apart, like cards, or only the one shown
+    // once it has left Explore.
+    val inExplore = explore.any { it.uri == shownUri }
+    val pages = if (inExplore) explore else listOfNotNull(occurrence)
+    val pager = rememberPagerState(pages.indexOfFirst { it.uri == shownUri }.coerceAtLeast(0)) {
+        pages.size
+    }
+    val latestPages by rememberUpdatedState(pages)
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.currentPage }.collect { page ->
+            latestPages.getOrNull(page)?.let { shownUri = it.uri }
+        }
+    }
+    // Load more before the swiping runs out, as the list does at its end.
+    if (inExplore && core.view.canLoadMore && pager.currentPage >= pages.size - 3) {
+        LaunchedEffect(pages.size) { core.update(Event.LoadMoreExplore) }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -778,7 +800,7 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
                     if (occurrence?.isMine == true) {
                         IconButton(onClick = {
                             val id = UUID.randomUUID().toString()
-                            core.update(Event.EditOccurrence(id, uri))
+                            core.update(Event.EditOccurrence(id, occurrence.uri))
                             navigation.openDraft(id)
                         }) { Icon(Icons.Filled.Edit, "Edit") }
                     }
@@ -786,76 +808,86 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
             )
         },
     ) { padding ->
-        occurrence ?: return@Scaffold
-        Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState())
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (occurrence.imageUrls.isNotEmpty()) {
-                val urls = occurrence.imageUrls
-                val pager = rememberPagerState { urls.size }
-                var viewing by remember { mutableStateOf(false) }
-                val scope = rememberCoroutineScope()
-                Box(Modifier.fillMaxWidth().height(320.dp)) {
-                    HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-                        AsyncImage(
-                            urls[page], "Photo ${page + 1} of ${urls.size}",
-                            Modifier.fillMaxSize().clickable(onClickLabel = "View full screen") {
-                                viewing = true
-                            },
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                    if (urls.size > 1) {
-                        PageIndicator(
-                            pager.currentPage, urls.size,
-                            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-                        )
-                    }
-                }
-                if (viewing) {
-                    PhotoViewer(urls, pager.currentPage) { page ->
-                        viewing = false
-                        scope.launch { pager.scrollToPage(page) }
-                    }
-                }
-            }
-            DetailCard(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
-                Column {
-                    Text(occurrence.title, style = MaterialTheme.typography.headlineSmall)
-                    occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
-                        Text(
-                            it,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontStyle = FontStyle.Italic,
-                        )
-                    }
-                }
-                Detail("Observer", occurrence.observer)
-                Dates.display(occurrence.eventDate)?.let { Detail("Observed", it) }
-            }
-            occurrence.remarks?.takeIf(String::isNotBlank)?.let {
-                DetailCard(Modifier.padding(16.dp)) { Detail("Notes", it) }
-            }
-            val latitude = occurrence.latitude
-            val longitude = occurrence.longitude
-            if (latitude != null && longitude != null) {
-                DetailCard {
-                    MapLibreView(
-                        Modifier.fillMaxWidth().height(220.dp),
-                        onReady = { map ->
-                            val position = LatLng(latitude, longitude)
-                            map.uiSettings.setAllGesturesEnabled(false)
-                            map.moveCamera(CameraUpdateFactory.newLatLngZoom(position, 12.0))
-                            map.addMarker(MarkerOptions().position(position))
+        HorizontalPager(
+            pager,
+            Modifier.padding(padding).fillMaxSize(),
+            pageSpacing = 16.dp,
+            key = { pages[it].uri },
+        ) { page -> OccurrenceDetails(pages[page]) }
+    }
+}
+
+/** An occurrence's photos and details, scrolling down the screen. */
+@Composable
+private fun OccurrenceDetails(occurrence: OccurrenceView) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (occurrence.imageUrls.isNotEmpty()) {
+            val urls = occurrence.imageUrls
+            val pager = rememberPagerState { urls.size }
+            var viewing by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            Box(Modifier.fillMaxWidth().height(320.dp)) {
+                HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
+                    AsyncImage(
+                        urls[page], "Photo ${page + 1} of ${urls.size}",
+                        Modifier.fillMaxSize().clickable(onClickLabel = "View full screen") {
+                            viewing = true
                         },
-                    )
-                    Detail(
-                        "Location", "%.5f, %.5f".format(latitude, longitude),
-                        Modifier.padding(16.dp),
+                        contentScale = ContentScale.Fit,
                     )
                 }
+                if (urls.size > 1) {
+                    PageIndicator(
+                        pager.currentPage, urls.size,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    )
+                }
+            }
+            if (viewing) {
+                PhotoViewer(urls, pager.currentPage) { page ->
+                    viewing = false
+                    scope.launch { pager.scrollToPage(page) }
+                }
+            }
+        }
+        DetailCard(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            Column {
+                Text(occurrence.title, style = MaterialTheme.typography.headlineSmall)
+                occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontStyle = FontStyle.Italic,
+                    )
+                }
+            }
+            Detail("Observer", occurrence.observer)
+            Dates.display(occurrence.eventDate)?.let { Detail("Observed", it) }
+        }
+        occurrence.remarks?.takeIf(String::isNotBlank)?.let {
+            DetailCard(Modifier.padding(16.dp)) { Detail("Notes", it) }
+        }
+        val latitude = occurrence.latitude
+        val longitude = occurrence.longitude
+        if (latitude != null && longitude != null) {
+            DetailCard {
+                MapLibreView(
+                    Modifier.fillMaxWidth().height(220.dp),
+                    onReady = { map ->
+                        val position = LatLng(latitude, longitude)
+                        map.uiSettings.setAllGesturesEnabled(false)
+                        map.moveCamera(CameraUpdateFactory.newLatLngZoom(position, 12.0))
+                        map.addMarker(MarkerOptions().position(position))
+                    },
+                )
+                Detail(
+                    "Location", "%.5f, %.5f".format(latitude, longitude),
+                    Modifier.padding(16.dp),
+                )
             }
         }
     }
