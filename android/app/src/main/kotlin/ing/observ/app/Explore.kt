@@ -9,11 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,8 +58,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
@@ -854,7 +850,7 @@ private fun OccurrenceDetails(occurrence: OccurrenceView) {
                 }
             }
         }
-        DetailCard(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        SectionCard(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Column {
                 Text(occurrence.title, style = MaterialTheme.typography.headlineSmall)
                 occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
@@ -869,12 +865,12 @@ private fun OccurrenceDetails(occurrence: OccurrenceView) {
             Dates.display(occurrence.eventDate)?.let { Detail("Observed", it) }
         }
         occurrence.remarks?.takeIf(String::isNotBlank)?.let {
-            DetailCard(Modifier.padding(16.dp)) { Detail("Notes", it) }
+            SectionCard(Modifier.padding(16.dp)) { Detail("Notes", it) }
         }
         val latitude = occurrence.latitude
         val longitude = occurrence.longitude
         if (latitude != null && longitude != null) {
-            DetailCard {
+            SectionCard {
                 MapLibreView(
                     Modifier.fillMaxWidth().height(220.dp),
                     onReady = { map ->
@@ -890,33 +886,6 @@ private fun OccurrenceDetails(occurrence: OccurrenceView) {
                 )
             }
         }
-    }
-}
-
-/**
- * A group of an occurrence's details, inset from the screen's edges, raised
- * above the screen so its content stands out: lighter than the background in
- * both themes, since a shadow barely shows against a dark one. [padding]
- * insets the content, which [arrangement] spaces apart.
- */
-@Composable
-private fun DetailCard(
-    padding: Modifier = Modifier,
-    arrangement: Arrangement.Vertical = Arrangement.Top,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    ElevatedCard(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSystemInDarkTheme()) {
-                colors.surfaceContainerHigh
-            } else {
-                colors.surfaceContainerLowest
-            },
-        ),
-    ) {
-        Column(padding, arrangement, content = content)
     }
 }
 

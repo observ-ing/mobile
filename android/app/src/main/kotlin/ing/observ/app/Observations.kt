@@ -41,16 +41,18 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
@@ -353,107 +355,143 @@ fun DraftScreen(core: Core, navigation: NavHostController, id: String) {
             )
         },
     ) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
-            LazyRow(
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(draft.retainedImages, key = { it.cid }) { image ->
-                    RemovablePhoto(image.url) { core.update(Event.RemoveRetainedImage(id, image.cid)) }
-                }
-                items(draft.photos, key = { it }) { path ->
-                    RemovablePhoto(core.photos.file(path)) { core.update(Event.RemovePhoto(id, path)) }
-                }
-                item {
-                    Box {
-                        FilledTonalIconButton(onClick = { showMenu = true }, Modifier.size(88.dp)) {
-                            Icon(Icons.Filled.Add, "Add photo")
+        // Rows in a card sit on the card's color rather than their own.
+        val rowColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+        Column(
+            Modifier.padding(padding).verticalScroll(rememberScrollState())
+                .padding(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SectionCard {
+                LazyRow(
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(draft.retainedImages, key = { it.cid }) { image ->
+                        RemovablePhoto(image.url) {
+                            core.update(Event.RemoveRetainedImage(id, image.cid))
                         }
-                        DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Take photo") },
-                                leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
-                                onClick = {
-                                    showMenu = false
-                                    sources.takePhoto()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Choose photos") },
-                                leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
-                                onClick = {
-                                    showMenu = false
-                                    sources.choosePhotos()
-                                },
-                            )
+                    }
+                    items(draft.photos, key = { it }) { path ->
+                        RemovablePhoto(core.photos.file(path)) {
+                            core.update(Event.RemovePhoto(id, path))
+                        }
+                    }
+                    item {
+                        Box {
+                            FilledTonalIconButton(
+                                onClick = { showMenu = true },
+                                Modifier.size(88.dp),
+                            ) {
+                                Icon(Icons.Filled.Add, "Add photo")
+                            }
+                            DropdownMenu(showMenu, onDismissRequest = { showMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Take photo") },
+                                    leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        sources.takePhoto()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Choose photos") },
+                                    leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        sources.choosePhotos()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
-            ListItem(
-                overlineContent = { Text("Species") },
-                headlineContent = {
-                    Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
-                },
-                supportingContent = {
-                    draft.taxon?.takeIf { it.commonName != null }?.let { Text(it.scientificName) }
-                },
-                modifier = Modifier.clickable(!uploading) { navigation.navigate("draft/$id/taxon") },
-            )
-            HorizontalDivider()
-            ListItem(
-                overlineContent = { Text("Observed") },
-                headlineContent = { Text(Dates.display(draft.eventDate) ?: "Not set") },
-                modifier = Modifier.clickable(!uploading) { pickDate = true },
-            )
-            HorizontalDivider()
-            val latitude = draft.latitude
-            val longitude = draft.longitude
-            ListItem(
-                leadingContent = { Icon(Icons.Filled.Place, null) },
-                overlineContent = { Text("Location") },
-                headlineContent = {
-                    Text(
-                        if (latitude != null && longitude != null) {
-                            "%.5f, %.5f".format(latitude, longitude)
-                        } else {
-                            "None"
-                        },
-                    )
-                },
-                supportingContent = {
-                    if (!draft.canSubmit) Text("Needed before this can be uploaded.")
-                },
-                trailingContent = {
-                    IconButton(onClick = { core.update(Event.UseDeviceLocation(id)) }) {
-                        Icon(Icons.Filled.MyLocation, "Use current location")
-                    }
-                },
-                modifier = Modifier.clickable(!uploading) { navigation.navigate("draft/$id/location") },
-            )
-            HorizontalDivider()
-            OutlinedTextField(
-                value = remarks,
-                onValueChange = {
-                    remarks = it
-                    core.update(Event.SetRemarks(id, it))
-                },
-                label = { Text("Notes") },
-                minLines = 3,
-                enabled = !uploading,
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-            )
-            (draft.status as? DraftStatus.Failed)?.let {
-                Text(
-                    it.value,
-                    Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.error,
+            SectionCard {
+                ListItem(
+                    overlineContent = { Text("Species") },
+                    headlineContent = {
+                        Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
+                    },
+                    supportingContent = {
+                        draft.taxon?.takeIf { it.commonName != null }
+                            ?.let { Text(it.scientificName) }
+                    },
+                    colors = rowColors,
+                    modifier = Modifier.clickable(!uploading) {
+                        navigation.navigate("draft/$id/taxon")
+                    },
+                )
+                ListItem(
+                    overlineContent = { Text("Observed") },
+                    headlineContent = { Text(Dates.display(draft.eventDate) ?: "Not set") },
+                    colors = rowColors,
+                    modifier = Modifier.clickable(!uploading) { pickDate = true },
                 )
             }
+            val latitude = draft.latitude
+            val longitude = draft.longitude
+            SectionCard {
+                ListItem(
+                    leadingContent = { Icon(Icons.Filled.Place, null) },
+                    overlineContent = { Text("Location") },
+                    headlineContent = {
+                        Text(
+                            if (latitude != null && longitude != null) {
+                                "%.5f, %.5f".format(latitude, longitude)
+                            } else {
+                                "None"
+                            },
+                        )
+                    },
+                    supportingContent = {
+                        if (!draft.canSubmit) Text("Needed before this can be uploaded.")
+                    },
+                    trailingContent = {
+                        IconButton(onClick = { core.update(Event.UseDeviceLocation(id)) }) {
+                            Icon(Icons.Filled.MyLocation, "Use current location")
+                        }
+                    },
+                    colors = rowColors,
+                    modifier = Modifier.clickable(!uploading) {
+                        navigation.navigate("draft/$id/location")
+                    },
+                )
+            }
+            SectionCard {
+                // The card is the field's boundary, so the field draws no
+                // container or underline of its own.
+                TextField(
+                    value = remarks,
+                    onValueChange = {
+                        remarks = it
+                        core.update(Event.SetRemarks(id, it))
+                    },
+                    label = { Text("Notes") },
+                    minLines = 3,
+                    enabled = !uploading,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            (draft.status as? DraftStatus.Failed)?.let {
+                SectionCard(Modifier.padding(16.dp)) {
+                    Text(it.value, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            // The button's own padding then lines its label up with the
+            // cards' edges.
             TextButton(
                 onClick = { confirmDelete = true },
                 enabled = !uploading,
-                modifier = Modifier.padding(8.dp),
+                modifier = Modifier.padding(horizontal = 4.dp),
             ) {
                 Text(
                     if (draft.isEdit) "Discard changes" else "Delete draft",
