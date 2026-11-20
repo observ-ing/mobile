@@ -1,0 +1,15 @@
+# In an edit whose notes were saved as "by the creek", change them, leaving
+# the keyboard closed.
+appId: ing.observ.app
+---
+- assertVisible: by the creek
+- tapOn: by the creek
+- eraseText: 50
+- inputText: under the oak
+- assertNotVisible: by the creek
+# Otherwise Android's back only closes the keyboard.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard

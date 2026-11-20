@@ -1,7 +1,8 @@
-# An edit reopened from the queue keeps its changes when left by back, so it
-# offers Discard, which drops the whole unsent edit.
+# Leaving an edit without Save discards only what changed since it was last
+# saved, whether it was reopened from the detail screen or the queue. Reset
+# discards the saved changes too.
 appId: ing.observ.app
-name: A saved edit reopened from the queue can be discarded
+name: Discarding a saved edit keeps what was saved
 ---
 - runScript:
     file: ../scripts/reset.js
@@ -22,25 +23,48 @@ name: A saved edit reopened from the queue can be discarded
     commands:
       - tapOn: Notes
 - inputText: by the creek
-- tapOn: Save
-# iOS names the detail screen's back button for the screen it returns to.
-- tapOn: Back|Explore
-- tapOn: 1 to upload
-- tapOn: Changes not uploaded
-- assertVisible: Edit [Oo]bservation
-- tapOn: Discard
-- assertVisible: Discard your changes\?
-# The alert's button, not the one behind it.
+# Save rides above the keyboard, and Maestro can find it on iOS where it
+# was before the keyboard came up, so close the keyboard first, by
+# scrolling, since hideKeyboard can't.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - tapOn: Discard Changes
+      - swipe:
+          start: 50%, 30%
+          end: 50%, 60%
+- tapOn: Save
+
+# Reopened from the detail screen.
+- tapOn: Edit
+- runFlow: ../subflows/change-saved-notes.yaml
+- runFlow: ../subflows/leave-edit.yaml
+- assertVisible: Changes made since you last saved are discarded.
+- runFlow: ../subflows/confirm-discard.yaml
+- assertVisible: Observer
+
+# Reopened from the queue, still holding the saved notes.
+# iOS names the detail screen's back button for the screen it returns to.
+- tapOn: Back|Explore
+- tapOn: 1 to upload
+- tapOn: Changes not uploaded
+- assertVisible: by the creek
+- runFlow: ../subflows/change-saved-notes.yaml
+- runFlow: ../subflows/leave-edit.yaml
+- runFlow: ../subflows/confirm-discard.yaml
+# Android closes the queue to open an edit; iOS goes back to it.
 - runFlow:
     when:
       platform: Android
     commands:
-      - tapOn:
-          text: Discard
-          rightOf: Cancel
+      - tapOn: 1 to upload
+- tapOn: Changes not uploaded
+- assertVisible: by the creek
+
+- tapOn: Reset
+- assertVisible: Reset to the uploaded version\?
+# The alert's button, not the one behind it.
+- tapOn:
+    text: Reset
+    rightOf: Cancel
 - assertNotVisible: .*to upload.*

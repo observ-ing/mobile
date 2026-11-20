@@ -339,7 +339,7 @@ fun DraftScreen(
     core: Core,
     navigation: NavHostController,
     id: String,
-    unsaved: Boolean = false,
+    isNew: Boolean = false,
 ) {
     val draft = core.view.drafts.firstOrNull { it.id == id }
     if (draft == null) {
@@ -356,21 +356,23 @@ fun DraftScreen(
     var showMenu by remember { mutableStateOf(false) }
     var pickDate by remember { mutableStateOf(false) }
     var pickTime by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     var confirmDeleteOccurrence by remember { mutableStateOf(false) }
     // Set once Upload was tapped without a location, to point at it.
     var locationWanted by remember { mutableStateOf(false) }
     val snackbars = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    // Delete the draft or discard its changes, asking first unless there
-    // is nothing to lose. The screen closes itself once the draft is gone.
     fun discard() {
-        if (draft.hasChanges) confirmDelete = true else core.update(Event.DeleteDraft(id))
+        core.update(Event.DiscardChanges(id))
+        navigation.closeDraft()
     }
-    // A draft started here is kept only by Save or Upload, so leaving any
-    // other way discards it.
+    // Only Save and Upload keep what was changed here, so leaving any other
+    // way discards it, back to the last save, or the whole draft if it was
+    // never saved. Ask first unless there is nothing to lose.
     fun leave() {
-        if (unsaved) discard() else navigation.popBackStack()
+        if (draft.hasUnsavedChanges) confirmDiscard = true else discard()
     }
     // Upload stays available without a location, so tapping it can say
     // what's missing rather than leaving the button to look broken.
@@ -383,7 +385,7 @@ fun DraftScreen(
             scope.launch { snackbars.showSnackbar("Add a location to upload this observation.") }
         }
     }
-    BackHandler(enabled = unsaved) { leave() }
+    BackHandler { leave() }
     val sources = rememberPhotoSources(core) { photos, _ -> core.update(Event.AddPhotos(id, photos)) }
     val observed = (Dates.parse(draft.eventDate) ?: OffsetDateTime.now())
         .atZoneSameInstant(ZoneId.systemDefault())
@@ -392,7 +394,7 @@ fun DraftScreen(
     )
     // A new observation is a full-screen dialog, whose close already
     // deletes it; an edit, or a draft saved before, is a screen.
-    val isNewDialog = unsaved && !draft.isEdit
+    val isNewDialog = isNew && !draft.isEdit
     val scrolling = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         Modifier.nestedScroll(scrolling.nestedScrollConnection),
@@ -618,12 +620,12 @@ fun DraftScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Leaving an edit opened here already discards it, but one
-                // reopened from the queue was saved, so leaving keeps it.
-                if (draft.isEdit && !unsaved) {
+                // Leaving already discards what changed here. Reset goes
+                // further, back to the observation as uploaded.
+                if (draft.isEdit) {
                     ElevatedButton(
-                        onClick = { discard() },
-                        enabled = !uploading,
+                        onClick = { confirmReset = true },
+                        enabled = !uploading && draft.hasChanges,
                         modifier = height,
                         contentPadding = padding,
                         elevation = ButtonDefaults.elevatedButtonElevation(
@@ -638,7 +640,7 @@ fun DraftScreen(
                             Modifier.size(ButtonDefaults.IconSize),
                         )
                         // Short, so Save keeps its label beside it.
-                        Text("Discard", Modifier.padding(start = ButtonDefaults.IconSpacing))
+                        Text("Reset", Modifier.padding(start = ButtonDefaults.IconSpacing))
                     }
                 }
                 FilledTonalButton(
@@ -655,12 +657,14 @@ fun DraftScreen(
                     Icon(Icons.Filled.Upload, null, Modifier.size(ButtonDefaults.IconSize))
                     Text("Upload", Modifier.padding(start = ButtonDefaults.IconSpacing))
                 }
-                // Every change is already kept on the device, so saving is
-                // just leaving without queueing the draft for upload. It's
-                // the usual way out, so it's the one filled button, nearest
-                // the edge.
+                // Every change is already kept on the device; saving marks
+                // what leaving without saving goes back to. It's the usual
+                // way out, so it's the one filled button, nearest the edge.
                 Button(
-                    onClick = { navigation.popBackStack() },
+                    onClick = {
+                        core.update(Event.SaveDraft(id))
+                        navigation.popBackStack()
+                    },
                     enabled = !uploading,
                     modifier = height,
                     contentPadding = padding,
@@ -709,29 +713,76 @@ fun DraftScreen(
             text = { TimePicker(state) },
         )
     }
+    if (confirmDiscard) {
+        // A new observation never saved goes entirely.
+        val deletes = !draft.isEdit && !draft.saved
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = {
+                Text(if (deletes) "Delete this draft and its photos?" else "Discard your changes?")
+            },
+            text = if (draft.saved) {
+                { Text("Changes made since you last saved are discarded.") }
+            } else {
+                null
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscard = false
+                        discard()
+                    },
+                    // Discarding changes loses nothing on the server.
+                    colors = if (deletes) {
+                        ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        ButtonDefaults.textButtonColors()
+                    },
+                ) { Text(if (deletes) "Delete" else "Discard") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Cancel") } },
+        )
+    }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = {
-                Text(if (draft.isEdit) "Discard your changes?" else "Delete this draft and its photos?")
-            },
+            title = { Text("Delete this draft and its photos?") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmDelete = false
                         core.update(Event.DeleteDraft(id))
                     },
-                    // Discarding changes loses nothing on the server.
-                    colors = if (draft.isEdit) {
-                        ButtonDefaults.textButtonColors()
-                    } else {
-                        ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        )
-                    },
-                ) { Text(if (draft.isEdit) "Discard" else "Delete") }
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset to the uploaded version?") },
+            text = {
+                Text(
+                    "Every change to this observation that hasn't been uploaded is " +
+                        "discarded, including changes you saved.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmReset = false
+                        // The screen closes itself once the draft is gone.
+                        core.update(Event.DeleteDraft(id))
+                    },
+                ) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
         )
     }
     if (confirmDeleteOccurrence) {

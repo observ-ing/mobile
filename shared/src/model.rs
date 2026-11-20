@@ -87,6 +87,26 @@ pub struct Draft {
     /// omitted, so an edit has to send them back unchanged.
     #[serde(default)]
     pub passthrough: Passthrough,
+    /// The draft as of its last Save or Upload, which discarding changes
+    /// goes back to. `None` until then, when discarding drops the draft.
+    #[serde(default)]
+    pub saved: Option<Checkpoint>,
+}
+
+/// The fields of a draft that editing changes, as they were at a save.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Checkpoint {
+    pub photos: Vec<String>,
+    pub retained_images: Vec<RemoteImage>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub uncertainty_meters: Option<i32>,
+    pub event_date: Option<String>,
+    pub remarks: String,
+    pub taxon: Option<TaxonPick>,
+    /// The draft's status before the changes since, which editing sets to
+    /// `Editing`: queued, or rejected with the server's reason.
+    pub status: DraftStatus,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -113,6 +133,79 @@ impl Draft {
     /// Neither mid-upload nor a deletion, so its fields can change.
     pub fn is_editable(&self) -> bool {
         self.status != DraftStatus::Uploading && !self.deleting
+    }
+
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            photos: self.photos.clone(),
+            retained_images: self.retained_images.clone(),
+            latitude: self.latitude,
+            longitude: self.longitude,
+            uncertainty_meters: self.uncertainty_meters,
+            event_date: self.event_date.clone(),
+            remarks: self.remarks.clone(),
+            taxon: self.taxon.clone(),
+            status: self.status.clone(),
+        }
+    }
+
+    /// Whether the fields differ from the last save, or `None` if the
+    /// draft has never been saved.
+    pub fn changed_since_save(&self) -> Option<bool> {
+        let saved = self.saved.as_ref()?;
+        let now = Checkpoint {
+            status: saved.status.clone(),
+            ..self.checkpoint()
+        };
+        Some(now != *saved)
+    }
+
+    /// Go back to the last save. Returns the photos only the discarded
+    /// changes held, whose files can go.
+    pub fn restore(&mut self, saved: Checkpoint) -> Vec<String> {
+        let added = self
+            .photos
+            .iter()
+            .filter(|p| !saved.photos.contains(p))
+            .cloned()
+            .collect();
+        self.photos = saved.photos.clone();
+        self.retained_images = saved.retained_images.clone();
+        self.latitude = saved.latitude;
+        self.longitude = saved.longitude;
+        self.uncertainty_meters = saved.uncertainty_meters;
+        self.event_date = saved.event_date.clone();
+        self.remarks = saved.remarks.clone();
+        self.taxon = saved.taxon.clone();
+        self.status = saved.status.clone();
+        self.saved = Some(saved);
+        added
+    }
+
+    /// Record the draft as it is now as its last save. Returns the photos
+    /// removed since the previous save, whose files can now go.
+    pub fn save(&mut self) -> Vec<String> {
+        let removed = self.photos_removed_since_save();
+        self.saved = Some(self.checkpoint());
+        removed
+    }
+
+    /// Every photo the draft holds now or held at its last save, whose
+    /// files go when the draft does.
+    pub fn all_photos(&self) -> Vec<String> {
+        let mut photos = self.photos.clone();
+        photos.extend(self.photos_removed_since_save());
+        photos
+    }
+
+    /// Photos the last save held that the draft no longer does.
+    fn photos_removed_since_save(&self) -> Vec<String> {
+        self.saved
+            .iter()
+            .flat_map(|s| &s.photos)
+            .filter(|p| !self.photos.contains(p))
+            .cloned()
+            .collect()
     }
 }
 

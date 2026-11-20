@@ -184,6 +184,7 @@ impl Occurrence {
                 event_remarks: self.event_remarks.clone(),
                 external_records: self.external_records.clone(),
             },
+            saved: None,
         }
     }
 

@@ -1,0 +1,14 @@
+# Confirm discarding an edit's changes.
+appId: ing.observ.app
+---
+- assertVisible: Discard your changes\?
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Discard Changes
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Discard

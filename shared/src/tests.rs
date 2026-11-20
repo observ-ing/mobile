@@ -1696,3 +1696,189 @@ fn a_new_draft_always_has_changes() {
     new_located_draft(&mut shell, "d1");
     assert!(shell.view().drafts[0].has_changes);
 }
+
+#[test]
+fn discarding_an_edit_keeps_the_changes_saved_before() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "by the creek".into(),
+    });
+    shell.send(Event::SaveDraft { id: "e1".into() });
+    let draft = &shell.view().drafts[0];
+    assert!(draft.saved);
+    assert!(!draft.has_unsaved_changes);
+
+    shell.send(Event::SetEventDate {
+        id: "e1".into(),
+        date: Some("2026-11-01".into()),
+    });
+    assert!(shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::DiscardChanges { id: "e1".into() });
+
+    let draft = &shell.view().drafts[0];
+    assert_eq!(draft.remarks, "by the creek");
+    assert_eq!(draft.event_date, None);
+    assert!(!draft.has_unsaved_changes);
+    assert!(draft.has_changes);
+}
+
+#[test]
+fn discarding_an_edit_never_saved_drops_it() {
+    let mut shell = editing_an_occurrence(true);
+    assert!(!shell.view().drafts[0].saved);
+    assert!(!shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "by the creek".into(),
+    });
+    assert!(shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::DiscardChanges { id: "e1".into() });
+    assert!(shell.view().drafts.is_empty());
+}
+
+#[test]
+fn discarding_a_new_draft_never_saved_deletes_it_and_its_photos() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    assert!(shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert!(shell.view().drafts.is_empty());
+    assert_eq!(shell.deleted_files(), vec!["d1.jpg"]);
+}
+
+#[test]
+fn a_photo_removed_after_a_save_is_kept_until_the_removal_is_saved() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    shell.send(Event::RemovePhoto {
+        id: "d1".into(),
+        path: "d1.jpg".into(),
+    });
+    assert!(shell.deleted_files().is_empty());
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert!(shell.deleted_files().is_empty());
+
+    shell.send(Event::RemovePhoto {
+        id: "d1".into(),
+        path: "d1.jpg".into(),
+    });
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    assert_eq!(shell.deleted_files(), vec!["d1.jpg"]);
+}
+
+#[test]
+fn discarding_deletes_photos_added_since_the_save() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    shell.send(Event::AddPhotos {
+        id: "d1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert_eq!(shell.deleted_files(), vec!["new.jpg"]);
+}
+
+#[test]
+fn deleting_a_draft_deletes_photos_removed_since_the_save() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    shell.send(Event::RemovePhoto {
+        id: "d1".into(),
+        path: "d1.jpg".into(),
+    });
+    shell.send(Event::DeleteDraft { id: "d1".into() });
+    assert_eq!(shell.deleted_files(), vec!["d1.jpg"]);
+}
+
+#[test]
+fn discarding_changes_to_a_queued_draft_queues_it_again() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: "under the oak".into(),
+    });
+    assert_eq!(shell.view().drafts[0].status, DraftStatus::Editing);
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    let draft = &shell.view().drafts[0];
+    assert_eq!(draft.remarks, "");
+    assert_eq!(draft.status, DraftStatus::Queued);
+}
+
+#[test]
+fn discarding_changes_to_a_rejected_draft_keeps_the_servers_reason() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 400,
+            body: r#"{"error":"bad date"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    let rejected = shell.view().drafts[0].status.clone();
+    assert!(matches!(rejected, DraftStatus::Failed(_)));
+
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: "under the oak".into(),
+    });
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert_eq!(shell.view().drafts[0].status, rejected);
+}
+
+#[test]
+fn a_device_location_found_after_a_save_is_kept_by_discarding() {
+    let mut shell = started(None, false);
+    shell.send(Event::NewDraft {
+        id: "d1".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![photo("a.jpg")],
+        use_device_location: true,
+    });
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    resolve_location(&mut shell, 37.8, -122.2);
+    assert!(!shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert_eq!(shell.view().drafts[0].latitude, Some(37.8));
+}
+
+#[test]
+fn a_device_location_asked_for_after_a_save_is_undone_by_discarding() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    shell.send(Event::UseDeviceLocation { id: "d1".into() });
+    resolve_location(&mut shell, 37.9, -122.3);
+    assert!(shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert_eq!(shell.view().drafts[0].latitude, Some(37.8));
+}
+
+#[test]
+fn a_draft_restored_at_launch_counts_as_saved() {
+    let mut shell = started(None, false);
+    shell.answer_storage();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: "under the oak".into(),
+    });
+    let writes = shell.answer_storage();
+    let (_, saved) = writes.last().unwrap();
+
+    let mut relaunched = started(None, false);
+    relaunched.answer_read(DRAFTS_KEY, saved);
+    assert!(relaunched.view().drafts[0].saved);
+    relaunched.send(Event::DiscardChanges { id: "d1".into() });
+    assert_eq!(relaunched.view().drafts[0].remarks, "under the oak");
+}

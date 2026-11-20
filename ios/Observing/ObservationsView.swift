@@ -97,7 +97,7 @@ struct DraftSheet: View {
 
     var body: some View {
         NavigationStack {
-            DraftEditor(id: id, unsaved: true)
+            DraftEditor(id: id, isNew: true)
         }
     }
 }
@@ -175,17 +175,17 @@ struct DraftEditor: View {
     @Environment(Core.self) private var core
     @Environment(\.dismiss) private var dismiss
     let id: String
-    /// Started in this editor, a new observation or an edit of one, so kept
-    /// only by Save or Upload. Leaving any other way asks to delete it or
-    /// discard its changes, as those buttons do, unless there is nothing to
-    /// lose.
-    var unsaved = false
+    /// A new observation just started, shown as a sheet, which is cancelled
+    /// rather than left by a back button.
+    var isNew = false
     @State private var remarks = ""
     @State private var loaded = false
     @State private var showCamera = false
     @State private var showPicker = false
     @State private var picked: [PhotosPickerItem] = []
+    @State private var confirmDiscard = false
     @State private var confirmDelete = false
+    @State private var confirmReset = false
     @State private var confirmDeleteOccurrence = false
     /// Set once Upload was tapped without a location, to point at it.
     @State private var locationWanted = false
@@ -234,25 +234,25 @@ struct DraftEditor: View {
         }
         .navigationTitle(draft.isEdit ? "Edit Observation" : "New Observation")
         .navigationBarTitleDisplayMode(.inline)
-        // Swiping the sheet away, or back, would leave without asking.
-        .interactiveDismissDisabled(unsaved)
-        .navigationBarBackButtonHidden(unsaved)
+        // Only Save and Upload keep what was changed here, so leaving any
+        // other way discards it, and swiping the sheet away, or back, would
+        // leave without asking.
+        .interactiveDismissDisabled()
+        .navigationBarBackButtonHidden()
         .toolbar {
-            if unsaved {
-                // A new observation is a sheet, so it's cancelled; an edit is
-                // pushed, so it has a back button.
-                ToolbarItem(placement: draft.isEdit ? .topBarLeading : .cancellationAction) {
-                    if draft.isEdit {
-                        Button("Back", systemImage: "chevron.backward") { discard(draft) }
-                    } else {
-                        Button("Cancel", systemImage: "xmark") { discard(draft) }
-                    }
+            // A new observation is a sheet, so it's cancelled; anything else
+            // is pushed, so it has a back button.
+            ToolbarItem(placement: isNew ? .cancellationAction : .topBarLeading) {
+                if isNew {
+                    Button("Cancel", systemImage: "xmark") { leave(draft) }
+                } else {
+                    Button("Back", systemImage: "chevron.backward") { leave(draft) }
                 }
             }
             // Up here, away from Save and Upload, where it's harder to tap by
             // accident. A new observation's Cancel already deletes it, so it
             // has none.
-            if !(unsaved && !draft.isEdit) {
+            if !isNew {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(draft.isEdit ? "Delete" : "Delete Draft", systemImage: "trash") {
                         if draft.isEdit {
@@ -268,14 +268,36 @@ struct DraftEditor: View {
         // Alerts rather than confirmation dialogs, which iOS 26 shows as a
         // popover pointing at the view they're attached to.
         .alert(
-            draft.isEdit ? "Discard your changes?" : "Delete this draft and its photos?",
-            isPresented: $confirmDelete
+            discardDeletes(draft) ? "Delete this draft and its photos?" : "Discard your changes?",
+            isPresented: $confirmDiscard
         ) {
             Button("Cancel", role: .cancel) {}
-            Button(draft.isEdit ? "Discard Changes" : "Delete Draft", role: .destructive) {
+            Button(
+                discardDeletes(draft) ? "Delete Draft" : "Discard Changes", role: .destructive
+            ) {
+                discard()
+            }
+        } message: {
+            if draft.saved {
+                Text("Changes made since you last saved are discarded.")
+            }
+        }
+        .alert("Delete this draft and its photos?", isPresented: $confirmDelete) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Draft", role: .destructive) {
                 core.update(.deleteDraft(id: id))
                 dismiss()
             }
+        }
+        .alert("Reset to the uploaded version?", isPresented: $confirmReset) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) {
+                core.update(.deleteDraft(id: id))
+                dismiss()
+            }
+        } message: {
+            Text("Every change to this observation that hasn't been uploaded is discarded, "
+                + "including changes you saved.")
         }
         .alert(
             "Delete this observation from observ.ing?",
@@ -318,16 +340,16 @@ struct DraftEditor: View {
         }
     }
 
-    /// Save, Upload, and Discard where it applies, floating at the bottom
+    /// Save, Upload, and Reset where it applies, floating at the bottom
     /// trailing corner. Save is the usual way out, so it's the prominent one.
     private func actions(_ draft: DraftView, scroller: ScrollViewProxy) -> some View {
-        // Three labeled buttons don't always fit across a phone, so Discard,
+        // Three labeled buttons don't always fit across a phone, so Reset,
         // then Upload, give up their titles first, keeping them for
         // VoiceOver. Save always keeps its title.
         ViewThatFits(in: .horizontal) {
             actionRow(draft, scroller: scroller, iconOnly: [])
-            actionRow(draft, scroller: scroller, iconOnly: [.discard])
-            actionRow(draft, scroller: scroller, iconOnly: [.discard, .upload])
+            actionRow(draft, scroller: scroller, iconOnly: [.reset])
+            actionRow(draft, scroller: scroller, iconOnly: [.reset, .upload])
         }
         .lineLimit(1)
         .disabled(draft.status == .uploading)
@@ -338,21 +360,21 @@ struct DraftEditor: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    private enum Action { case discard, upload }
+    private enum Action { case reset, upload }
 
     private func actionRow(
         _ draft: DraftView, scroller: ScrollViewProxy, iconOnly: Set<Action>
     ) -> some View {
         HStack(spacing: 8) {
-            // Leaving an edit pushed from the detail screen already discards
-            // it, but one reopened from the queue was saved, so leaving
-            // keeps it.
-            if draft.isEdit && !unsaved {
-                Button { discard(draft) } label: {
-                    Label("Discard", systemImage: "arrow.uturn.backward")
-                        .labelStyle(titled: !iconOnly.contains(.discard))
+            // Leaving already discards what changed here. Reset goes
+            // further, back to the observation as uploaded.
+            if draft.isEdit {
+                Button { confirmReset = true } label: {
+                    Label("Reset", systemImage: "arrow.uturn.backward")
+                        .labelStyle(titled: !iconOnly.contains(.reset))
                 }
                 .floatingAction()
+                .disabled(!draft.hasChanges)
             }
             // Upload stays available without a location, so tapping it can
             // say what's missing rather than leaving the button to look
@@ -370,9 +392,12 @@ struct DraftEditor: View {
                     .labelStyle(titled: !iconOnly.contains(.upload))
             }
             .floatingAction()
-            // Every change is already kept on the device, so saving is just
-            // leaving without queueing the draft for upload.
-            Button { dismiss() } label: {
+            // Every change is already kept on the device; saving marks what
+            // leaving without saving goes back to.
+            Button {
+                core.update(.saveDraft(id: id))
+                dismiss()
+            } label: {
                 Label("Save", systemImage: "checkmark").labelStyle(.titleAndIcon)
             }
             .floatingAction(prominent: true)
@@ -483,15 +508,25 @@ struct DraftEditor: View {
         .disabled(draft.status == .uploading)
     }
 
-    /// Delete the draft or discard its changes, asking first unless there is
-    /// nothing to lose.
-    private func discard(_ draft: DraftView) {
-        if draft.hasChanges {
-            confirmDelete = true
+    /// Discard the changes made here, back to the last save, or the whole
+    /// draft if it was never saved, asking first unless there is nothing to
+    /// lose.
+    private func leave(_ draft: DraftView) {
+        if draft.hasUnsavedChanges {
+            confirmDiscard = true
         } else {
-            core.update(.deleteDraft(id: id))
-            dismiss()
+            discard()
         }
+    }
+
+    private func discard() {
+        core.update(.discardChanges(id: id))
+        dismiss()
+    }
+
+    /// A new observation never saved goes entirely.
+    private func discardDeletes(_ draft: DraftView) -> Bool {
+        !draft.isEdit && !draft.saved
     }
 
     private func coordinate(_ draft: DraftView) -> CLLocationCoordinate2D? {

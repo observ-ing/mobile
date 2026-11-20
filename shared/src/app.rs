@@ -126,7 +126,16 @@ pub enum Event {
     /// Queue every saved draft that can be sent. Ones the server rejected
     /// are left for the user to fix and submit one by one.
     SubmitSaved,
-    /// Discard the draft, or, for a deletion, stop it.
+    /// Keep the draft as it is now, so discarding changes comes back here.
+    SaveDraft {
+        id: String,
+    },
+    /// Throw away the changes made since the draft's last save. A draft
+    /// never saved goes, with its photos.
+    DiscardChanges {
+        id: String,
+    },
+    /// Discard the draft, saved changes and all, or, for a deletion, stop it.
     DeleteDraft {
         id: String,
     },
@@ -192,6 +201,9 @@ pub enum Event {
         fix: Option<Fix>,
         /// The draft's coordinates when the fix was asked for.
         replacing: (Option<f64>, Option<f64>),
+        /// Asked for by starting the draft, not by the user, so the fix
+        /// belongs with the draft's last save too.
+        initial: bool,
     },
     #[serde(skip)]
     #[facet(skip)]
@@ -261,6 +273,12 @@ pub struct DraftView {
     /// It holds something the server doesn't: always for a new occurrence,
     /// and for an edit, a difference from the occurrence as last loaded.
     pub has_changes: bool,
+    /// It has been saved (or uploaded), so discarding its changes goes back
+    /// to that save rather than dropping it.
+    pub saved: bool,
+    /// Discarding its changes would lose something: it differs from its
+    /// last save, or, never saved, it is new or differs from the server.
+    pub has_unsaved_changes: bool,
     pub photos: Vec<String>,
     pub retained_images: Vec<RemoteImage>,
     pub latitude: Option<f64>,
@@ -464,7 +482,15 @@ impl Model {
         };
         let mut unchanged = occurrence.to_draft(draft.id.clone());
         unchanged.status = draft.status.clone();
+        unchanged.saved = draft.saved.clone();
         unchanged != *draft
+    }
+
+    /// Whether discarding the changes to `draft` would lose anything.
+    fn has_unsaved_changes(&self, draft: &Draft) -> bool {
+        draft
+            .changed_since_save()
+            .unwrap_or_else(|| self.has_changes(draft))
     }
 
     /// Whether the occurrence at `uri` has been deleted or is waiting to be.
@@ -526,6 +552,12 @@ impl Model {
             return Command::done();
         };
         change(draft);
+        // Remember what discarding the change should put back.
+        if let Some(saved) = &mut draft.saved
+            && draft.status != DraftStatus::Editing
+        {
+            saved.status = draft.status.clone();
+        }
         draft.status = DraftStatus::Editing;
         Command::all([self.persist_drafts(), render()])
     }
@@ -744,12 +776,14 @@ impl App for Observing {
                     status: DraftStatus::Editing,
                     deleting: false,
                     passthrough: Default::default(),
+                    saved: None,
                 });
                 let locate = if located.is_none() && use_device_location {
                     current_location().then_send(move |fix| Event::GotLocation {
                         id,
                         fix,
                         replacing: (None, None),
+                        initial: true,
                     })
                 } else {
                     Command::done()
@@ -798,6 +832,17 @@ impl App for Observing {
                     return Command::done();
                 }
                 let edit = model.edit(&id, |draft| draft.photos.retain(|p| *p != path));
+                // A photo the last save holds stays until the removal is
+                // saved, in case the change is discarded.
+                let saved = model
+                    .drafts
+                    .iter()
+                    .find(|d| d.id == id)
+                    .and_then(|d| d.saved.as_ref())
+                    .is_some_and(|s| s.photos.contains(&path));
+                if saved {
+                    return edit;
+                }
                 Command::all([edit, Model::delete_photos(vec![path])])
             }
             Event::RemoveRetainedImage { id, cid } => model.edit(&id, |draft| {
@@ -820,9 +865,19 @@ impl App for Observing {
                     return Command::done();
                 };
                 let replacing = (draft.latitude, draft.longitude);
-                current_location().then_send(move |fix| Event::GotLocation { id, fix, replacing })
+                current_location().then_send(move |fix| Event::GotLocation {
+                    id,
+                    fix,
+                    replacing,
+                    initial: false,
+                })
             }
-            Event::GotLocation { id, fix, replacing } => {
+            Event::GotLocation {
+                id,
+                fix,
+                replacing,
+                initial,
+            } => {
                 let Some(fix) = fix else {
                     return Command::done();
                 };
@@ -838,6 +893,15 @@ impl App for Observing {
                 draft.latitude = Some(fix.latitude);
                 draft.longitude = Some(fix.longitude);
                 draft.uncertainty_meters = fix.accuracy_meters;
+                if let Some(saved) = draft
+                    .saved
+                    .as_mut()
+                    .filter(|s| initial && (s.latitude, s.longitude) == replacing)
+                {
+                    saved.latitude = draft.latitude;
+                    saved.longitude = draft.longitude;
+                    saved.uncertainty_meters = draft.uncertainty_meters;
+                }
                 Command::all([model.persist_drafts(), render()])
             }
             Event::SetTaxon { id, taxon } => model.edit(&id, |draft| draft.taxon = taxon),
@@ -851,17 +915,58 @@ impl App for Observing {
                     return Command::done();
                 }
                 draft.status = DraftStatus::Queued;
+                // Uploading saves it too.
+                let removed = if draft.deleting { vec![] } else { draft.save() };
                 let sync = model.sync();
-                Command::all([sync, model.persist_drafts(), render()])
+                Command::all([
+                    Model::delete_photos(removed),
+                    sync,
+                    model.persist_drafts(),
+                    render(),
+                ])
             }
             Event::SubmitSaved => {
+                let mut removed = vec![];
                 for draft in &mut model.drafts {
                     if draft.status == DraftStatus::Editing && draft.can_submit() {
                         draft.status = DraftStatus::Queued;
+                        removed.extend(draft.save());
                     }
                 }
                 let sync = model.sync();
-                Command::all([sync, model.persist_drafts(), render()])
+                Command::all([
+                    Model::delete_photos(removed),
+                    sync,
+                    model.persist_drafts(),
+                    render(),
+                ])
+            }
+            Event::SaveDraft { id } => {
+                let Some(draft) = model.editable_mut(&id) else {
+                    return Command::done();
+                };
+                let removed = draft.save();
+                Command::all([
+                    Model::delete_photos(removed),
+                    model.persist_drafts(),
+                    render(),
+                ])
+            }
+            Event::DiscardChanges { id } => {
+                let Some(draft) = model.editable_mut(&id) else {
+                    return Command::done();
+                };
+                let Some(saved) = draft.saved.clone() else {
+                    return self.update(Event::DeleteDraft { id }, model);
+                };
+                let added = draft.restore(saved);
+                let sync = model.sync();
+                Command::all([
+                    Model::delete_photos(added),
+                    sync,
+                    model.persist_drafts(),
+                    render(),
+                ])
             }
             Event::DeleteDraft { id } => {
                 let Some(index) = model
@@ -873,7 +978,7 @@ impl App for Observing {
                 };
                 let draft = model.drafts.remove(index);
                 Command::all([
-                    Model::delete_photos(draft.photos),
+                    Model::delete_photos(draft.all_photos()),
                     model.persist_drafts(),
                     render(),
                 ])
@@ -883,7 +988,9 @@ impl App for Observing {
                     return Command::done();
                 };
                 // Photos added to the edit would never be sent.
-                let photos = std::mem::take(&mut draft.photos);
+                let photos = draft.all_photos();
+                draft.photos.clear();
+                draft.saved = None;
                 draft.deleting = true;
                 draft.status = DraftStatus::Queued;
                 let sync = model.sync();
@@ -959,7 +1066,7 @@ impl App for Observing {
                             model.sent_edits.push(edit);
                             model.show_sent_edits(&[]);
                         }
-                        commands.push(Model::delete_photos(draft.photos));
+                        commands.push(Model::delete_photos(draft.all_photos()));
                         // The local copies predate the upload, and editing
                         // one again would send its old fields back.
                         commands.push(model.load_mine());
@@ -1005,6 +1112,11 @@ impl App for Observing {
                 for draft in &mut saved {
                     if draft.status == DraftStatus::Uploading {
                         draft.status = DraftStatus::Queued;
+                    }
+                    // Kept across a relaunch, so as good as saved, whether
+                    // or not it was (or was stored before saves were).
+                    if draft.saved.is_none() && !draft.deleting {
+                        draft.save();
                     }
                 }
                 saved.retain(|s| !model.drafts.iter().any(|d| d.id == s.id));
@@ -1235,6 +1347,8 @@ impl App for Observing {
                     is_edit: d.remote_uri.is_some(),
                     deleting: d.deleting,
                     has_changes: model.has_changes(d),
+                    saved: d.saved.is_some(),
+                    has_unsaved_changes: model.has_unsaved_changes(d),
                     photos: d.photos.clone(),
                     retained_images: d
                         .retained_images
