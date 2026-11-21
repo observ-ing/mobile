@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -39,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -121,7 +124,27 @@ private fun Screens(core: Core, navigation: NavHostController) {
         enterTransition = { fadeIn(tween(TRANSITION_MILLIS)) },
         exitTransition = { fadeOut(tween(TRANSITION_MILLIS)) },
     ) {
-        composable(EXPLORE_ROUTE) { Transitioning { ExploreScreen(core, navigation) } }
+        composable(
+            EXPLORE_ROUTE,
+            // A new observation's editor grows out of the add button over
+            // Explore and shrinks back into it, while Explore stays as it is
+            // underneath rather than fading through the window's background,
+            // which would flash white in dark mode.
+            exitTransition = {
+                if (targetState.isNewDraft()) {
+                    ExitTransition.KeepUntilTransitionsFinished
+                } else {
+                    fadeOut(tween(TRANSITION_MILLIS))
+                }
+            },
+            popEnterTransition = {
+                if (initialState.isNewDraft()) {
+                    EnterTransition.None
+                } else {
+                    fadeIn(tween(TRANSITION_MILLIS))
+                }
+            },
+        ) { Transitioning { ExploreScreen(core, navigation) } }
         composable(
             OCCURRENCE_ROUTE,
             arguments = listOf(navArgument("uri") { type = NavType.StringType }),
@@ -130,6 +153,22 @@ private fun Screens(core: Core, navigation: NavHostController) {
         }
         composable(
             DRAFT_ROUTE,
+            // Growing out of the add button and shrinking back into it fade
+            // the editor in and out.
+            enterTransition = {
+                if (targetState.isNewDraft()) {
+                    EnterTransition.None
+                } else {
+                    fadeIn(tween(TRANSITION_MILLIS))
+                }
+            },
+            popExitTransition = {
+                if (initialState.isNewDraft()) {
+                    ExitTransition.KeepUntilTransitionsFinished
+                } else {
+                    fadeOut(tween(TRANSITION_MILLIS))
+                }
+            },
             arguments = listOf(
                 navArgument("new") {
                     type = NavType.BoolType
@@ -174,6 +213,9 @@ fun NavHostController.openNewDraft(id: String) = navigate("draft/$id?new=true")
 fun NavHostController.closeOccurrence() = popBackStack(OCCURRENCE_ROUTE, inclusive = true)
 
 fun NavHostController.closeDraft() = popBackStack(DRAFT_ROUTE, inclusive = true)
+
+private fun NavBackStackEntry.isNewDraft() =
+    destination.route == DRAFT_ROUTE && arguments?.getBoolean("new") == true
 
 @Composable
 fun Thumbnail(model: Any?, size: Dp = 56.dp) {
