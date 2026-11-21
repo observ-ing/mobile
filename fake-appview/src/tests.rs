@@ -341,3 +341,43 @@ async fn deleting_needs_a_token_and_the_users_own_occurrence() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(uris(&get(&app, "/api/feeds/explore").await).contains(&SQUIRREL));
 }
+
+fn many(count: usize) -> Value {
+    let occurrences: Vec<Value> = (0..count).map(|i| json!({"rkey": format!("n{i}")})).collect();
+    json!({"occurrences": occurrences})
+}
+
+#[tokio::test]
+async fn explore_pages_its_results() {
+    let app = router(Seed::sample());
+    send(&app, Method::POST, "/fake/reset", Some(many(5))).await;
+    let first = get(&app, "/api/feeds/explore?limit=3").await;
+    assert_eq!(uris(&first).len(), 3);
+    let cursor = first["cursor"].as_str().unwrap();
+    let second = get(&app, &format!("/api/feeds/explore?limit=3&cursor={cursor}")).await;
+    assert_eq!(uris(&second).len(), 2);
+    assert!(second["cursor"].is_null());
+    assert!(!uris(&second).iter().any(|u| uris(&first).contains(u)));
+}
+
+#[tokio::test]
+async fn held_pages_wait_for_release() {
+    let app = router(Seed::sample());
+    let mut seed = many(5);
+    seed["holdPages"] = json!(true);
+    send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    let first = get(&app, "/api/feeds/explore?limit=3").await;
+    let url = format!(
+        "/api/feeds/explore?limit=3&cursor={}",
+        first["cursor"].as_str().unwrap()
+    );
+    let next = tokio::spawn({
+        let app = app.clone();
+        async move { get(&app, &url).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!next.is_finished());
+    let (status, _) = send(&app, Method::POST, "/fake/pages", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(uris(&next.await.unwrap()).len(), 2);
+}

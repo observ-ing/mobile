@@ -1,0 +1,62 @@
+# The next page of Explore arriving while the detail screen shows an
+# occurrence near the end of the first page leaves the screen open, with the
+# new occurrences a swipe away.
+appId: ing.observ.app
+name: The detail screen stays open as the next page loads
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"holdPages": true, "occurrences": [
+          {"rkey": "s01", "scientificName": "Species 01"},
+          {"rkey": "s02", "scientificName": "Species 02"},
+          {"rkey": "s03", "scientificName": "Species 03"},
+          {"rkey": "s04", "scientificName": "Species 04"},
+          {"rkey": "s05", "scientificName": "Species 05"},
+          {"rkey": "s06", "scientificName": "Species 06"},
+          {"rkey": "s07", "scientificName": "Species 07"},
+          {"rkey": "s08", "scientificName": "Species 08"},
+          {"rkey": "s09", "scientificName": "Species 09"},
+          {"rkey": "s10", "scientificName": "Species 10"},
+          {"rkey": "s11", "scientificName": "Species 11"},
+          {"rkey": "s12", "scientificName": "Species 12"},
+          {"rkey": "s13", "scientificName": "Species 13"},
+          {"rkey": "s14", "scientificName": "Species 14"},
+          {"rkey": "s15", "scientificName": "Species 15"},
+          {"rkey": "s16", "scientificName": "Species 16"},
+          {"rkey": "s17", "scientificName": "Species 17"},
+          {"rkey": "s18", "scientificName": "Species 18"},
+          {"rkey": "s19", "scientificName": "Species 19"},
+          {"rkey": "s20", "scientificName": "Species 20"},
+          {"rkey": "s21", "scientificName": "Species 21"},
+          {"rkey": "s22", "scientificName": "Species 22"},
+          {"rkey": "s23", "scientificName": "Species 23"},
+          {"rkey": "s24", "scientificName": "Species 24"},
+          {"rkey": "s25", "scientificName": "Species 25"},
+          {"rkey": "s26", "scientificName": "Species 26"},
+          {"rkey": "s27", "scientificName": "Species 27"},
+          {"rkey": "s28", "scientificName": "Species 28"},
+          {"rkey": "s29", "scientificName": "Species 29"},
+          {"rkey": "s30", "scientificName": "Species 30"},
+          {"rkey": "s31", "scientificName": "Species 31"},
+          {"rkey": "s32", "scientificName": "Species 32"},
+          {"rkey": "s33", "scientificName": "Species 33"},
+          {"rkey": "s34", "scientificName": "Species 34"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+# The last of the first page of 30, which asks for the next page.
+- scrollUntilVisible:
+    element: .*Species 30.*
+- tapOn: .*Species 30.*
+- assertVisible: Observer
+- runScript:
+    file: ../scripts/release-pages.js
+# Time for the page to arrive and the screen to take it in.
+- waitForAnimationToEnd:
+    timeout: 3000
+- assertVisible: Observer
+# Clear of the screen's left edge, where iOS starts going back.
+- swipe:
+    start: 80%,60%
+    end: 20%,60%
+- assertVisible: Species 31

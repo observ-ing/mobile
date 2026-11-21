@@ -50,7 +50,8 @@ against `fake-appview`.
   writes whose bodies the spec rejects with a 400 (query parameters aren't
   checked). Saves are indexed at once unless a
   flow holds them, which is how the real server's indexing delay is
-  reproduced. Each flow seeds it through `POST /fake/reset`; `src/lib.rs`
+  reproduced. Explore's feed comes in pages, as the real one does, and a
+  flow can hold the later pages to act while one loads. Each flow seeds it through `POST /fake/reset`; `src/lib.rs`
   lists the control endpoints.
 - **Signed in without an account.** Debug builds take the server and session
   token as launch arguments, `observingUrl` and `observingToken` (intent

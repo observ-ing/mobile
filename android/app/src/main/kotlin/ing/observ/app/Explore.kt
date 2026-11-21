@@ -785,10 +785,15 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
     // once it has left Explore.
     val inExplore = explore.any { it.uri == shownUri }
     val pages = if (inExplore) explore else listOfNotNull(occurrence)
-    val pager = rememberPagerState(pages.indexOfFirst { it.uri == shownUri }.coerceAtLeast(0)) {
-        pages.size
-    }
+    // The page count, the keys, and the pages all read this one state, so
+    // they agree. The pager reads its keys from the Scaffold's content,
+    // which is composed later than this screen: given the list directly,
+    // it could pair a longer list's count with a shorter one's keys and
+    // read past the end when the next page of results arrives.
     val latestPages by rememberUpdatedState(pages)
+    val pager = rememberPagerState(pages.indexOfFirst { it.uri == shownUri }.coerceAtLeast(0)) {
+        latestPages.size
+    }
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage }.collect { page ->
             latestPages.getOrNull(page)?.let { shownUri = it.uri }
@@ -828,8 +833,9 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
             pager,
             Modifier.padding(padding).fillMaxSize(),
             pageSpacing = 16.dp,
-            key = { pages[it].uri },
-        ) { page -> OccurrenceDetails(pages[page]) }
+            // An index past the end only while the pager catches up.
+            key = { latestPages.getOrNull(it)?.uri ?: it },
+        ) { page -> latestPages.getOrNull(page)?.let { OccurrenceDetails(it) } }
     }
 }
 

@@ -15,6 +15,8 @@
 //! - `POST /fake/reset` replaces everything with the [`Seed`] in the body, or
 //!   with [`Seed::sample`] when there is no body.
 //! - `POST /fake/index` indexes the writes and deletions being held.
+//! - `POST /fake/pages` answers the requests for later pages of Explore being
+//!   held, and any made after.
 //! - `GET /fake/state` shows what is indexed and what is held.
 //!
 //! Photos sent with a write are accepted and dropped. Occurrences have only
@@ -36,6 +38,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::contract::Contract;
 
@@ -197,6 +200,10 @@ pub struct Seed {
     /// Hold writes unindexed until `POST /fake/index`.
     #[serde(default)]
     pub hold_indexing: bool,
+    /// Hold the answer to every request for a later page of Explore until
+    /// `POST /fake/pages`, so a test can act while the page loads.
+    #[serde(default)]
+    pub hold_pages: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -256,6 +263,7 @@ impl Seed {
                 occurrence("squirrel", false, Some("Sciurus griseus"), "2026-11-08"),
             ],
             hold_indexing: false,
+            hold_pages: false,
         }
     }
 }
@@ -273,12 +281,12 @@ struct World {
 }
 
 impl World {
-    fn from_seed(seed: Seed) -> Self {
+    fn from_seed(seed: &Seed) -> Self {
         let mut world = Self {
             hold_indexing: seed.hold_indexing,
             ..Self::default()
         };
-        for s in seed.occurrences {
+        for s in &seed.occurrences {
             let observer = if s.mine { USER_DID } else { OTHER_DID };
             let images = (0..s.photos).map(|_| world.next_cid()).collect();
             let occurrence = Occurrence {
@@ -294,11 +302,11 @@ impl World {
                         .and_then(|d| d.get(..10))
                         .unwrap_or("2026-11-01")
                 ),
-                event_date: s.event_date,
+                event_date: s.event_date.clone(),
                 latitude: s.latitude,
                 longitude: s.longitude,
                 uncertainty_meters: None,
-                remarks: s.remarks,
+                remarks: s.remarks.clone(),
                 images,
             };
             world.indexed.push(occurrence);
@@ -351,14 +359,17 @@ impl World {
 struct Fake {
     world: Mutex<World>,
     contract: Contract,
+    /// Whether later pages of Explore are answered; false while held.
+    pages: watch::Sender<bool>,
 }
 
 type Shared = State<Arc<Fake>>;
 
 pub fn router(seed: Seed) -> Router {
     let fake = Arc::new(Fake {
-        world: Mutex::new(World::from_seed(seed)),
+        world: Mutex::new(World::from_seed(&seed)),
         contract: Contract::bundled(),
+        pages: watch::Sender::new(!seed.hold_pages),
     });
     Router::new()
         .route("/oauth/me", get(me))
@@ -371,6 +382,7 @@ pub fn router(seed: Seed) -> Router {
         .route("/media/blob/{did}/{cid}", get(photo))
         .route("/fake/reset", post(reset))
         .route("/fake/index", post(index))
+        .route("/fake/pages", post(release_pages))
         .route("/fake/state", get(state))
         // Photos arrive base64-encoded in the JSON body.
         .layer(DefaultBodyLimit::max(64 << 20))
@@ -419,6 +431,9 @@ struct ExploreQuery {
     start_date: Option<String>,
     end_date: Option<String>,
     observer: Option<String>,
+    limit: Option<usize>,
+    /// Where the page starts: how many results come before it.
+    cursor: Option<String>,
 }
 
 async fn explore(
@@ -427,6 +442,12 @@ async fn explore(
     Query(query): Query<ExploreQuery>,
 ) -> Json<Value> {
     let origin = origin(&headers);
+    let offset: usize = query.cursor.as_deref().map_or(0, |c| c.parse().unwrap_or(0));
+    if offset > 0 {
+        // Fails only if the sender is gone, which it can't be while serving.
+        let _ = fake.pages.subscribe().wait_for(|answered| *answered).await;
+    }
+    let limit = query.limit.unwrap_or(30);
     let world = fake.world.lock().unwrap();
     let taxon = query.taxon.as_deref().map(str::to_lowercase);
     let occurrences: Vec<Value> = world
@@ -454,9 +475,12 @@ async fn explore(
         })
         .map(|o| o.to_json(&origin))
         .collect();
+    let next = offset + limit;
+    let cursor = (occurrences.len() > next).then(|| next.to_string());
+    let occurrences: Vec<Value> = occurrences.into_iter().skip(offset).take(limit).collect();
     Json(json!({
         "occurrences": occurrences,
-        "cursor": null,
+        "cursor": cursor,
         "meta": {"filters": {
             "taxon": query.taxon,
             "kingdom": null,
@@ -720,8 +744,14 @@ async fn reset(State(fake): Shared, body: Bytes) -> Response {
             Err(e) => return error(StatusCode::BAD_REQUEST, format!("Invalid seed: {e}")),
         }
     };
-    *fake.world.lock().unwrap() = World::from_seed(seed);
+    *fake.world.lock().unwrap() = World::from_seed(&seed);
+    fake.pages.send_replace(!seed.hold_pages);
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn release_pages(State(fake): Shared) -> StatusCode {
+    fake.pages.send_replace(true);
+    StatusCode::NO_CONTENT
 }
 
 async fn index(State(fake): Shared) -> StatusCode {
