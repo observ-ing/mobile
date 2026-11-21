@@ -1999,3 +1999,63 @@ fn a_new_draft_is_locating_while_it_waits_for_the_device() {
     resolve_location(&mut shell, 37.9, -122.3);
     assert!(!shell.view().drafts[0].locating);
 }
+
+#[test]
+fn a_saved_edit_shows_in_the_lists_before_it_is_uploaded() {
+    let mut shell = editing_an_occurrence(true);
+    assert!(!shell.view().explore[0].has_unsent_changes);
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "by the creek".into(),
+    });
+    // Not until it is saved.
+    let view = shell.view();
+    assert_eq!(view.explore[0].remarks.as_deref(), Some("on the ridge"));
+    assert!(!view.explore[0].has_unsent_changes);
+
+    shell.send(Event::SaveDraft { id: "e1".into() });
+    // Changes made since the save don't show.
+    shell.send(Event::SetEventDate {
+        id: "e1".into(),
+        date: Some("2026-11-01".into()),
+    });
+    let view = shell.view();
+    for shown in [&view.explore[0], &view.mine[0]] {
+        assert_eq!(shown.remarks.as_deref(), Some("by the creek"));
+        assert_eq!(shown.event_date, None);
+        assert!(shown.has_unsent_changes);
+    }
+}
+
+#[test]
+fn a_saved_edit_that_changes_nothing_is_not_marked() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::SaveDraft { id: "e1".into() });
+    assert!(!shell.view().explore[0].has_unsent_changes);
+}
+
+#[test]
+fn a_saved_edit_adding_only_a_photo_is_marked() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::AddPhotos {
+        id: "e1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    shell.send(Event::SaveDraft { id: "e1".into() });
+    let shown = &shell.view().explore[0];
+    assert!(shown.has_unsent_changes);
+    assert_eq!(shown.image_urls.len(), 1);
+}
+
+#[test]
+fn a_queued_edit_shows_until_the_server_has_it() {
+    let mut shell = editing_an_occurrence(false);
+    shell.send(Event::SetRemarks {
+        id: "e1".into(),
+        remarks: "by the creek".into(),
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let shown = &shell.view().explore[0];
+    assert_eq!(shown.remarks.as_deref(), Some("by the creek"));
+    assert!(shown.has_unsent_changes);
+}

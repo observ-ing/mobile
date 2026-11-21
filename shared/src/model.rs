@@ -184,6 +184,14 @@ impl Draft {
         added
     }
 
+    /// The draft as of its last save, if it has been saved.
+    pub fn as_saved(&self) -> Option<Self> {
+        let saved = self.saved.clone()?;
+        let mut draft = self.clone();
+        draft.restore(saved);
+        Some(draft)
+    }
+
     /// Record the draft as it is now as its last save. Returns the photos
     /// removed since the previous save, whose files can now go.
     pub fn save(&mut self) -> Vec<String> {

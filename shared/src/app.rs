@@ -318,6 +318,9 @@ pub struct OccurrenceView {
     pub image_urls: Vec<String>,
     /// The signed-in user observed it, so it can be edited.
     pub is_mine: bool,
+    /// Shown with an edit saved on this device that hasn't reached the
+    /// server, so no one else sees it yet.
+    pub has_unsent_changes: bool,
 }
 
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -677,7 +680,30 @@ impl Model {
         Command::all([fetch, render()])
     }
 
+    /// The occurrence as the user last saved an edit of it, while that edit
+    /// hasn't reached the server, and whether the edit changes anything.
+    /// Changes made since the save, which may yet be discarded, don't show.
+    fn with_saved_edit(&self, occurrence: &Occurrence) -> Option<(Occurrence, bool)> {
+        let draft = self
+            .drafts
+            .iter()
+            .find(|d| d.remote_uri.as_ref() == Some(&occurrence.uri) && !d.deleting)?
+            .as_saved()?;
+        let mut edited = occurrence.with_edit(&draft, String::new());
+        edited.cid.clone_from(&occurrence.cid);
+        // Photos added in the edit aren't shown, but are a change.
+        let changed = edited != *occurrence || !draft.photos.is_empty();
+        Some((edited, changed))
+    }
+
     fn occurrence_view(&self, occurrence: &Occurrence) -> OccurrenceView {
+        match self.with_saved_edit(occurrence) {
+            Some((edited, changed)) => self.view_of(&edited, changed),
+            None => self.view_of(occurrence, false),
+        }
+    }
+
+    fn view_of(&self, occurrence: &Occurrence, has_unsent_changes: bool) -> OccurrenceView {
         let taxonomy = occurrence.effective_taxonomy.as_ref();
         let scientific_name = taxonomy
             .map(|t| t.scientific_name.clone())
@@ -717,6 +743,7 @@ impl Model {
                 .map(|u| u.replacen("/media/blob/", "/media/thumb/", 1)),
             image_urls,
             is_mine: self.user.as_ref().is_some_and(|u| u.did == observer.did),
+            has_unsent_changes,
         }
     }
 }

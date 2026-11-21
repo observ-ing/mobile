@@ -1,0 +1,48 @@
+# A saved edit shows on the detail screen and in Explore before it is
+# uploaded, marked as not uploaded yet.
+appId: ing.observ.app
+name: A saved edit shows before it is uploaded
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- assertNotVisible: .*haven't been uploaded.*
+- tapOn: Edit
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: What did you notice\?
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Notes
+- inputText: by the creek
+# Save rides above the keyboard, and Maestro can find it on iOS where it
+# was before the keyboard came up, so close the keyboard first, by
+# scrolling, since hideKeyboard can't.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - swipe:
+          start: 50%, 30%
+          end: 50%, 60%
+- tapOn: Save
+- assertVisible: by the creek
+- assertVisible: .*haven't been uploaded.*
+# Uploading it clears the mark.
+- tapOn: Back|Explore
+- tapOn: 1 to upload
+- tapOn: Upload [Aa]ll
+- extendedWaitUntil:
+    notVisible: .*to upload.*
+    timeout: 10000
+- tapOn: Unidentified
+- assertVisible: by the creek
+- assertNotVisible: .*haven't been uploaded.*

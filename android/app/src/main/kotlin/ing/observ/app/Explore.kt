@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -910,6 +911,20 @@ private fun OccurrenceDetails(occurrence: OccurrenceView) {
             }
             Detail("Observer", occurrence.observer)
             Dates.display(occurrence.eventDate)?.let { Detail("Observed", it) }
+        }
+        if (occurrence.hasUnsentChanges) {
+            SectionCard(Modifier.padding(16.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.CloudUpload, null)
+                    Text(
+                        "Your changes haven't been uploaded yet, so only you can see them.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
         }
         occurrence.remarks?.takeIf(String::isNotBlank)?.let {
             SectionCard(Modifier.padding(16.dp)) { Detail("Notes", it) }

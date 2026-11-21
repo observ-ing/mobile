@@ -699,6 +699,14 @@ struct OccurrenceDetail: View {
                     photos.padding(.bottom, 8)
                 }
             }
+            if shown.hasUnsentChanges {
+                Section {
+                    Label(
+                        "Your changes haven't been uploaded yet, so only you can see them.",
+                        systemImage: "icloud.and.arrow.up"
+                    )
+                }
+            }
             if let remarks = shown.remarks, !remarks.isEmpty {
                 Section("Notes") { Text(remarks) }
             }
