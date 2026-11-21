@@ -95,6 +95,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.navigation.NavHostController
@@ -105,6 +107,7 @@ import coil3.compose.AsyncImage
 import ing.observ.app.types.DraftStatus
 import ing.observ.app.types.DraftView
 import ing.observ.app.types.Event
+import ing.observ.app.types.Fix
 import ing.observ.app.types.NewPhoto
 import ing.observ.app.types.TaxonPick
 import java.io.File
@@ -580,8 +583,20 @@ fun DraftScreen(
                             }
                         },
                         trailingContent = {
-                            IconButton(onClick = { core.update(Event.UseDeviceLocation(id)) }) {
-                                Icon(Icons.Filled.MyLocation, "Use current location")
+                            IconButton(
+                                onClick = { core.update(Event.UseDeviceLocation(id)) },
+                                enabled = !draft.locating,
+                            ) {
+                                if (draft.locating) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(24.dp).semantics {
+                                            contentDescription = "Finding current location"
+                                        },
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.MyLocation, "Use current location")
+                                }
                             }
                         },
                         colors = rowColors,
@@ -1016,6 +1031,11 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
     // A draft with no location opens on the whole world, and its center
     // is no answer until the user has moved the map.
     var moved by rememberSaveable { mutableStateOf(false) }
+    // The device's position, found with the locate button, which stands
+    // with its accuracy until the user moves the map.
+    var located by remember { mutableStateOf<Fix?>(null) }
+    val context = LocalContext.current
+    val shownMap = remember { arrayOfNulls<MapLibreMap>(1) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -1027,11 +1047,22 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                 },
                 actions = {
                     TextButton(
-                        enabled = center != null,
+                        enabled = center != null || located != null,
                         onClick = {
-                            // Unmoved, the location and its accuracy stand.
-                            center?.takeIf { moved }?.let {
-                                core.update(Event.SetLocation(draftId, it.latitude, it.longitude, null))
+                            val fix = located
+                            if (fix != null) {
+                                core.update(
+                                    Event.SetLocation(
+                                        draftId, fix.latitude, fix.longitude, fix.accuracyMeters,
+                                    ),
+                                )
+                            } else {
+                                // Unmoved, the location and its accuracy stand.
+                                center?.takeIf { moved }?.let {
+                                    core.update(
+                                        Event.SetLocation(draftId, it.latitude, it.longitude, null),
+                                    )
+                                }
                             }
                             navigation.popBackStack()
                         },
@@ -1048,6 +1079,8 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
             MapLibreView(
                 Modifier.fillMaxSize(),
                 onReady = { map ->
+                    shownMap[0] = map
+                    map.showDeviceLocation(context)
                     val latitude = draft?.latitude
                     val longitude = draft?.longitude
                     if (latitude != null && longitude != null) {
@@ -1062,6 +1095,7 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                     map.addOnCameraMoveStartedListener { reason ->
                         if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
                             moved = true
+                            located = null
                             shownAccuracy[0]?.let(map::removeAnnotation)
                             shownAccuracy[0] = null
                         }
@@ -1076,6 +1110,18 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                 Modifier.align(Alignment.Center).size(48.dp).padding(bottom = 24.dp),
                 tint = MaterialTheme.colorScheme.error,
             )
+            LocateButton(core, Modifier.align(Alignment.BottomEnd).padding(16.dp)) { fix ->
+                val map = shownMap[0] ?: return@LocateButton
+                map.showDeviceLocation(context)
+                located = fix
+                val position = LatLng(fix.latitude, fix.longitude)
+                shownAccuracy[0]?.let(map::removeAnnotation)
+                shownAccuracy[0] = fix.accuracyMeters?.let {
+                    map.addAccuracyCircle(position, it, circleColor)
+                }
+                map.frame(position, fix.accuracyMeters, 16.0)
+                center = position
+            }
         }
     }
 }

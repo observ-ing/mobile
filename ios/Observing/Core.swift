@@ -125,6 +125,13 @@ final class Core {
         update(.signedOut)
     }
 
+    /// The device's position, for a map to move to, asking for permission
+    /// if the user hasn't been asked yet. Nil if it can't be had.
+    func locate() async -> Fix? {
+        if case let .fix(fix) = await location.current() { return fix }
+        return nil
+    }
+
     /// Create a draft from photos already saved in the photo store and
     /// return its id.
     func newDraft(photos: [NewPhoto], useDeviceLocation: Bool) -> String {

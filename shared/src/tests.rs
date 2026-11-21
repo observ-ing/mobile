@@ -1967,3 +1967,35 @@ fn an_uploaded_occurrence_stays_out_of_explore_filtered_against_it() {
     assert!(view.explore.iter().all(|o| o.uri != "at://me/occ/new"));
     assert_eq!(view.mine[0].uri, "at://me/occ/new");
 }
+
+#[test]
+fn a_draft_shows_it_is_locating_until_the_device_answers() {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    assert!(!shell.view().drafts[0].locating);
+    shell.send(Event::UseDeviceLocation { id: "d1".into() });
+    assert!(shell.view().drafts[0].locating);
+    resolve_location(&mut shell, 37.9, -122.3);
+    assert!(!shell.view().drafts[0].locating);
+
+    // No fix ends it too.
+    shell.send(Event::UseDeviceLocation { id: "d1".into() });
+    let mut request = shell.take_location_request();
+    request.resolve(LocationResult::Unavailable).unwrap();
+    shell.settle();
+    assert!(!shell.view().drafts[0].locating);
+}
+
+#[test]
+fn a_new_draft_is_locating_while_it_waits_for_the_device() {
+    let mut shell = started(None, false);
+    shell.send(Event::NewDraft {
+        id: "d1".into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![],
+        use_device_location: true,
+    });
+    assert!(shell.view().drafts[0].locating);
+    resolve_location(&mut shell, 37.9, -122.3);
+    assert!(!shell.view().drafts[0].locating);
+}

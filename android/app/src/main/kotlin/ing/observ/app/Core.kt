@@ -259,6 +259,12 @@ class Core(application: Application) {
         permissionWaiters.also { permissionWaiters = mutableListOf() }.forEach { it(granted) }
     }
 
+    /**
+     * The device's position, for a map to move to, asking for permission
+     * if the user hasn't been asked yet. Null if it can't be had.
+     */
+    suspend fun locate(): Fix? = (currentLocation() as? LocationResult.Fix)?.value
+
     private suspend fun currentLocation(): LocationResult {
         if (!hasLocationPermission()) {
             val granted = suspendCancellableCoroutine { continuation ->

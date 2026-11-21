@@ -1,25 +1,43 @@
 package ing.observ.app
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import ing.observ.app.types.Fix
+import kotlinx.coroutines.launch
 import org.maplibre.android.annotations.Polygon
 import org.maplibre.android.annotations.PolygonOptions
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
@@ -74,6 +92,50 @@ fun MapLibreMap.frame(center: LatLng, meters: Int?, zoom: Double, padding: Int =
         getCameraForLatLngBounds(bounds, intArrayOf(padding, padding, padding, padding))?.zoom
     }
     moveCamera(CameraUpdateFactory.newLatLngZoom(center, minOf(zoom, fitted ?: zoom)))
+}
+
+/** Show the device's position on the map, once the app may know it. */
+@SuppressLint("MissingPermission")
+fun MapLibreMap.showDeviceLocation(context: Context) {
+    val style = style ?: return
+    val granted = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.ACCESS_COARSE_LOCATION,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!granted) return
+    if (!locationComponent.isLocationComponentActivated) {
+        locationComponent.activateLocationComponent(
+            LocationComponentActivationOptions.builder(context, style).build(),
+        )
+    }
+    locationComponent.isLocationComponentEnabled = true
+}
+
+/**
+ * A button for a map that finds the device's position, asking for
+ * permission first if need be, and hands it to [onLocated].
+ */
+@Composable
+fun LocateButton(core: Core, modifier: Modifier = Modifier, onLocated: (Fix) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var locating by remember { mutableStateOf(false) }
+    SmallFloatingActionButton(
+        onClick = {
+            if (!locating) {
+                scope.launch {
+                    locating = true
+                    core.locate()?.let(onLocated)
+                    locating = false
+                }
+            }
+        },
+        modifier = modifier,
+    ) {
+        if (locating) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(Icons.Filled.MyLocation, "Go to current location")
+        }
+    }
 }
 
 /**

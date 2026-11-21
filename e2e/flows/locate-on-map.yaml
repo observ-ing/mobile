@@ -1,0 +1,48 @@
+# The location map's locate button moves the pin to the device's location,
+# which Done keeps with its accuracy.
+appId: ing.observ.app
+name: The location map finds the current location
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one"}]}
+- setLocation:
+    latitude: 37.9
+    longitude: -122.4
+- runFlow: ../subflows/launch-signed-in.yaml
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - setPermissions:
+          permissions:
+            location: inuse
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - setPermissions:
+          permissions:
+            location: allow
+- tapOn: Unidentified
+- tapOn: Edit
+# On iOS the detail screen's coordinates stay in the hierarchy, off screen.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Location, 37\.80000.*
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: .*37\.80000.*
+- tapOn: Go to current location
+- waitForAnimationToEnd
+- tapOn: Done
+- extendedWaitUntil:
+    visible: .*37\.90000.*
+    timeout: 10000
+- assertVisible: .*±.*

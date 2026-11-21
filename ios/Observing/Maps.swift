@@ -16,6 +16,17 @@ enum MapStyle {
     }
 }
 
+/// A position the device was found at. Each is distinct, even at the same
+/// place, so finding it again moves a map back there.
+struct Located: Equatable {
+    let fix: Fix
+    let id = UUID()
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude)
+    }
+}
+
 final class OccurrenceAnnotation: MLNPointAnnotation {
     var occurrence: OccurrenceView?
 }
@@ -26,6 +37,8 @@ struct OccurrenceMap: UIViewRepresentable {
     let occurrences: [OccurrenceView]
     @Binding var visibleArea: Bbox?
     @Binding var selected: OccurrenceView?
+    /// The device's position, which the map moves to when it changes.
+    let located: Located?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -43,6 +56,14 @@ struct OccurrenceMap: UIViewRepresentable {
         context.coordinator.parent = self
         let style = MapStyle.url(dark: colorScheme == .dark)
         if map.styleURL != style { map.styleURL = style }
+        if located != context.coordinator.shownFix {
+            context.coordinator.shownFix = located
+            if let located {
+                map.setCenter(
+                    located.coordinate, zoomLevel: max(map.zoomLevel, 13), animated: true
+                )
+            }
+        }
         guard context.coordinator.shown != occurrences else { return }
         context.coordinator.shown = occurrences
         map.removeAnnotations(map.annotations?.filter { $0 is OccurrenceAnnotation } ?? [])
@@ -69,6 +90,7 @@ struct OccurrenceMap: UIViewRepresentable {
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var parent: OccurrenceMap
         var shown: [OccurrenceView] = []
+        var shownFix: Located?
         var framed = false
 
         init(_ parent: OccurrenceMap) { self.parent = parent }
@@ -147,6 +169,36 @@ extension MLNMapView {
     }
 }
 
+/// A button for a map that finds the device's position, asking for
+/// permission first if need be, and hands it to `onLocated`.
+struct LocateButton: View {
+    @Environment(Core.self) private var core
+    let onLocated: (Fix) -> Void
+    @State private var locating = false
+
+    var body: some View {
+        Button {
+            guard !locating else { return }
+            locating = true
+            Task {
+                if let fix = await core.locate() { onLocated(fix) }
+                locating = false
+            }
+        } label: {
+            Group {
+                if locating {
+                    ProgressView()
+                } else {
+                    Image(systemName: "location")
+                }
+            }
+            .frame(width: 24, height: 24)
+        }
+        .accessibilityLabel("Go to current location")
+        .floatingAction()
+    }
+}
+
 /// A small, fixed map with one pin, and how accurate its location is.
 struct PointMap: UIViewRepresentable {
     let latitude: Double
@@ -203,12 +255,19 @@ struct LocationPicker: View {
     /// How accurate `initial` is, which no longer applies once the user
     /// moves the map.
     let accuracyMeters: Int32?
-    let onPick: (CLLocationCoordinate2D) -> Void
+    /// The location picked and how accurate it is, if known.
+    let onPick: (CLLocationCoordinate2D, Int32?) -> Void
     @State private var center: CLLocationCoordinate2D?
     @State private var moved = false
+    /// The device's position, found with the locate button, which stands
+    /// with its accuracy until the user moves the map.
+    @State private var located: Fix?
 
     var body: some View {
-        CenterMap(initial: initial, accuracyMeters: accuracyMeters, center: $center, moved: $moved)
+        CenterMap(
+            initial: initial, accuracyMeters: accuracyMeters,
+            center: $center, moved: $moved, located: $located
+        )
             .ignoresSafeArea(edges: .bottom)
             .overlay {
                 Image(systemName: "mappin")
@@ -217,16 +276,28 @@ struct LocationPicker: View {
                     .offset(y: -18)
                     .allowsHitTesting(false)
             }
+            .overlay(alignment: .bottomTrailing) {
+                LocateButton { located = $0 }.padding()
+            }
             .navigationTitle("Location")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        // Unmoved, the location and its accuracy stand.
-                        if let center, moved { onPick(center) }
+                        if let located {
+                            onPick(
+                                CLLocationCoordinate2D(
+                                    latitude: located.latitude, longitude: located.longitude
+                                ),
+                                located.accuracyMeters
+                            )
+                        } else if let center, moved {
+                            // Unmoved, the location and its accuracy stand.
+                            onPick(center, nil)
+                        }
                         dismiss()
                     }
-                    .disabled(center == nil)
+                    .disabled(center == nil && located == nil)
                 }
             }
     }
@@ -237,6 +308,7 @@ private struct CenterMap: UIViewRepresentable {
     let accuracyMeters: Int32?
     @Binding var center: CLLocationCoordinate2D?
     @Binding var moved: Bool
+    @Binding var located: Fix?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -258,10 +330,27 @@ private struct CenterMap: UIViewRepresentable {
         return map
     }
 
-    func updateUIView(_ map: MLNMapView, context: Context) {}
+    func updateUIView(_ map: MLNMapView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard located != coordinator.shownFix else { return }
+        coordinator.shownFix = located
+        guard let located else { return }
+        let position = CLLocationCoordinate2D(
+            latitude: located.latitude, longitude: located.longitude
+        )
+        if let circle = coordinator.circle { map.removeAnnotation(circle) }
+        coordinator.circle = located.accuracyMeters.map {
+            AccuracyCircle.around(position, meters: $0)
+        }
+        if let circle = coordinator.circle { map.addAnnotation(circle) }
+        map.frame(position, showing: coordinator.circle, zoomLevel: 16)
+    }
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
-        let parent: CenterMap
+        var parent: CenterMap
+        /// The located position the map was last moved to.
+        var shownFix: Fix?
 
         init(_ parent: CenterMap) { self.parent = parent }
 
@@ -296,9 +385,11 @@ private struct CenterMap: UIViewRepresentable {
             _ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason,
             animated: Bool
         ) {
-            if !reason.isDisjoint(with: Self.gestures), !moved {
+            if !reason.isDisjoint(with: Self.gestures), !moved || parent.located != nil {
                 moved = true
                 parent.moved = true
+                parent.located = nil
+                shownFix = nil
                 if let circle { mapView.removeAnnotation(circle) }
                 circle = nil
             }

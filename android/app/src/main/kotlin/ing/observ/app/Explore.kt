@@ -153,6 +153,7 @@ import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
 
 /**
  * The app's root screen. Buttons float over the list or map: the upload
@@ -612,10 +613,14 @@ private fun ExploreMap(core: Core, navigation: NavHostController, contentPadding
     // Saved with the map's own camera, so a restored map keeps its framing.
     var framed by rememberSaveable { mutableStateOf(false) }
     val byMarker = remember { mutableMapOf<Long, String>() }
+    val context = LocalContext.current
+    val shownMap = remember { arrayOfNulls<MapLibreMap>(1) }
     Box(Modifier.fillMaxSize()) {
         MapLibreView(
             Modifier.fillMaxSize(),
             onReady = { map ->
+                shownMap[0] = map
+                map.showDeviceLocation(context)
                 map.addOnCameraIdleListener {
                     val bounds = map.projection.visibleRegion.latLngBounds
                     visible = Bbox(
@@ -670,6 +675,21 @@ private fun ExploreMap(core: Core, navigation: NavHostController, contentPadding
             modifier = Modifier.align(Alignment.TopCenter)
                 .padding(top = contentPadding.calculateTopPadding()),
         )
+        // Above the bottom row of floating buttons, at its end.
+        LocateButton(
+            core,
+            Modifier.align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = contentPadding.calculateBottomPadding()),
+        ) { fix ->
+            val map = shownMap[0] ?: return@LocateButton
+            map.showDeviceLocation(context)
+            map.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(
+                    LatLng(fix.latitude, fix.longitude),
+                    maxOf(map.cameraPosition.zoom, 13.0),
+                ),
+            )
+        }
     }
 }
 

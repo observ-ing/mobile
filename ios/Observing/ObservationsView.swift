@@ -462,10 +462,10 @@ struct DraftEditor: View {
                 NavigationLink {
                     LocationPicker(
                         initial: coordinate(draft), accuracyMeters: draft.uncertaintyMeters
-                    ) { picked in
+                    ) { picked, accuracy in
                         core.update(.setLocation(
                             id: id, latitude: picked.latitude, longitude: picked.longitude,
-                            uncertaintyMeters: nil
+                            uncertaintyMeters: accuracy
                         ))
                     }
                 } label: {
@@ -484,9 +484,18 @@ struct DraftEditor: View {
                     }
                 }
                 .id(Self.locationRow)
-                Button("Use Current Location", systemImage: "location") {
+                Button {
                     core.update(.useDeviceLocation(id: id))
+                } label: {
+                    HStack {
+                        Label("Use Current Location", systemImage: "location")
+                        if draft.locating {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
                 }
+                .disabled(draft.locating)
             } footer: {
                 if !draft.canSubmit {
                     Text("An observation needs a location before it can be uploaded.")
@@ -672,8 +681,10 @@ private extension View {
             labelStyle(.iconOnly)
         }
     }
+}
 
-    /// A button that floats over the editor's fields: Liquid Glass on iOS 26,
+extension View {
+    /// A button that floats over the editor's fields or a map: Liquid Glass on iOS 26,
     /// and a bordered button with a shadow before it, where buttons aren't
     /// glass. `prominent` marks the main action.
     @ViewBuilder func floatingAction(prominent: Bool = false) -> some View {

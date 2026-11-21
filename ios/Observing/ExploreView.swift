@@ -18,6 +18,7 @@ struct ExploreView: View {
     @State private var captured: String?
     @State private var visibleArea: Bbox?
     @State private var selected: OccurrenceView?
+    @State private var located: Located?
     /// Where the grid and the list were left, so switching between them
     /// keeps the same occurrences in view.
     @State private var scroll = ExploreScroll()
@@ -312,7 +313,8 @@ struct ExploreView: View {
             OccurrenceMap(
                 occurrences: core.view.explore,
                 visibleArea: $visibleArea,
-                selected: $selected
+                selected: $selected,
+                located: located
             )
             .ignoresSafeArea()
             HStack {
@@ -335,6 +337,9 @@ struct ExploreView: View {
                 }
             }
             .padding(.top, 8)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            LocateButton { located = Located(fix: $0) }.padding()
         }
     }
 }

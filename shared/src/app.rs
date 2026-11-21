@@ -261,6 +261,8 @@ pub struct Model {
     /// Occurrences deleted this session, left out of what the server sends
     /// until it has indexed the deletion.
     pub deleted: Vec<String>,
+    /// Drafts waiting for the device's location.
+    pub locating: Vec<String>,
     pub taxon_query: String,
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
@@ -292,6 +294,8 @@ pub struct DraftView {
     pub taxon: Option<TaxonPick>,
     pub status: DraftStatus,
     pub can_submit: bool,
+    /// Waiting for the device's location.
+    pub locating: bool,
 }
 
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -816,6 +820,7 @@ impl App for Observing {
                     saved: None,
                 });
                 let locate = if located.is_none() && use_device_location {
+                    model.locating.push(id.clone());
                     current_location().then_send(move |fix| Event::GotLocation {
                         id,
                         fix,
@@ -902,12 +907,14 @@ impl App for Observing {
                     return Command::done();
                 };
                 let replacing = (draft.latitude, draft.longitude);
-                current_location().then_send(move |fix| Event::GotLocation {
+                model.locating.push(id.clone());
+                let locate = current_location().then_send(move |fix| Event::GotLocation {
                     id,
                     fix,
                     replacing,
                     initial: false,
-                })
+                });
+                Command::all([locate, render()])
             }
             Event::GotLocation {
                 id,
@@ -915,16 +922,20 @@ impl App for Observing {
                 replacing,
                 initial,
             } => {
+                // Once, in case it was asked for more than once.
+                if let Some(index) = model.locating.iter().position(|l| *l == id) {
+                    model.locating.remove(index);
+                }
                 let Some(fix) = fix else {
-                    return Command::done();
+                    return render();
                 };
                 let Some(draft) = model.editable_mut(&id) else {
-                    return Command::done();
+                    return render();
                 };
                 // A fix can take a while. If the user has set a location by
                 // then, theirs wins.
                 if (draft.latitude, draft.longitude) != replacing {
-                    return Command::done();
+                    return render();
                 }
                 // Not an edit by the user, so a queued draft stays queued.
                 draft.latitude = Some(fix.latitude);
@@ -1418,6 +1429,7 @@ impl App for Observing {
                     taxon: d.taxon.clone(),
                     status: d.status.clone(),
                     can_submit: d.can_submit(),
+                    locating: model.locating.contains(&d.id),
                 })
                 .collect(),
             explore: model
