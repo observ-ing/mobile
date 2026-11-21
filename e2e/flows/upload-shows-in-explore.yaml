@@ -1,0 +1,31 @@
+# A new observation shows in Explore once uploaded, before the server has
+# indexed it.
+appId: ing.observ.app
+name: An uploaded observation shows in Explore before it is indexed
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"holdIndexing": true, "occurrences": [
+          {"rkey": "squirrel", "mine": false, "scientificName": "Sciurus griseus"}]}
+- setLocation:
+    latitude: 37.8
+    longitude: -122.3
+- runFlow: ../subflows/launch-signed-in.yaml
+- assertVisible: .*Western Gray Squirrel.*
+- assertNotVisible: .*Unidentified.*
+- runFlow: ../subflows/new-draft-without-photo.yaml
+# Wait for the location, which Upload needs.
+- extendedWaitUntil:
+    visible: .*37\.8.*
+    timeout: 10000
+- tapOn: Save
+- tapOn: 1 to upload
+# iOS title-cases it.
+- tapOn: Upload [Aa]ll
+- extendedWaitUntil:
+    notVisible: 1 to upload
+    timeout: 10000
+- assertVisible: .*Unidentified.*
+- assertVisible: .*Western Gray Squirrel.*

@@ -1882,3 +1882,84 @@ fn a_draft_restored_at_launch_counts_as_saved() {
     relaunched.send(Event::DiscardChanges { id: "d1".into() });
     assert_eq!(relaunched.view().drafts[0].remarks, "under the oak");
 }
+
+/// Signed in, with a new located draft uploaded and saved by the server as
+/// `at://me/occ/new` at revision `c1`.
+fn uploaded_new_draft(filters: Filters) -> Shell {
+    let mut shell = signed_in();
+    shell.send(Event::SetFilters(filters));
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://other/occ/1", "Quercus agrifolia", None)]}),
+    );
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: "by the creek".into(),
+    });
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://me/occ/new","cid":"c1"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    shell
+}
+
+#[test]
+fn an_uploaded_occurrence_shows_at_the_top_before_the_server_indexes_it() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    let view = shell.view();
+    assert_eq!(view.explore[0].uri, "at://me/occ/new");
+    assert_eq!(view.explore[0].remarks.as_deref(), Some("by the creek"));
+    assert_eq!(view.explore[0].latitude, Some(37.8));
+    assert!(view.explore[0].is_mine);
+    assert_eq!(view.explore[0].observer, "me.test");
+    assert_eq!(view.explore.len(), 2);
+
+    // Reloads right after still come back without it.
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": []}),
+    );
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://other/occ/1", "Quercus agrifolia", None)]}),
+    );
+    let view = shell.view();
+    assert_eq!(view.explore[0].uri, "at://me/occ/new");
+    assert_eq!(view.mine[0].uri, "at://me/occ/new");
+
+    // Once indexed, the server's copy is shown, once.
+    let mut indexed = occurrence("at://me/occ/new", "Quercus agrifolia", None);
+    indexed["cid"] = json!("c1");
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [indexed, occurrence("at://other/occ/1", "Quercus agrifolia", None)]}),
+    );
+    let view = shell.view();
+    assert_eq!(view.explore.len(), 2);
+    assert_eq!(view.explore[0].title, "Coast Live Oak");
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://other/occ/1", "Quercus agrifolia", None)]}),
+    );
+    assert_eq!(shell.view().explore.len(), 1);
+}
+
+#[test]
+fn an_uploaded_occurrence_stays_out_of_explore_filtered_against_it() {
+    let shell = uploaded_new_draft(Filters {
+        taxon: Some("Quercus".into()),
+        ..Filters::default()
+    });
+    let view = shell.view();
+    assert!(view.explore.iter().all(|o| o.uri != "at://me/occ/new"));
+    assert_eq!(view.mine[0].uri, "at://me/occ/new");
+}

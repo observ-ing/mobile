@@ -255,6 +255,9 @@ pub struct Model {
     /// Edits the server has saved but not yet indexed, shown in place of the
     /// server's older copies until it has.
     pub sent_edits: Vec<Occurrence>,
+    /// New occurrences the server has saved but not yet indexed, shown at
+    /// the top of the lists they belong in until it has.
+    pub uploads: Vec<Occurrence>,
     /// Occurrences deleted this session, left out of what the server sends
     /// until it has indexed the deletion.
     pub deleted: Vec<String>,
@@ -424,6 +427,7 @@ impl Model {
         self.user = None;
         self.mine.clear();
         self.sent_edits.clear();
+        self.uploads.clear();
         if self.filters.mine {
             self.filters.mine = false;
             return Command::all([self.persist_yours(), self.reload_explore()]);
@@ -440,28 +444,55 @@ impl Model {
     /// just loaded from the server, shows it has indexed the edit; then show
     /// the server's copy everywhere. Only fetched copies count, since the
     /// lists already hold the sent edits themselves.
+    ///
+    /// New occurrences sent are shown the same way, and, until indexed, are
+    /// put at the top of `mine` and of explore, if they pass its filters,
+    /// when a reload leaves them out.
     fn show_sent_edits(&mut self, fetched: &[Occurrence]) {
         let mut indexed = vec![];
-        self.sent_edits.retain(|edit| {
-            match fetched
-                .iter()
-                .find(|o| o.uri == edit.uri && o.has_indexed(edit))
-            {
-                Some(fresh) => {
-                    indexed.push(fresh.clone());
-                    false
+        for sent in [&mut self.sent_edits, &mut self.uploads] {
+            sent.retain(|edit| {
+                match fetched
+                    .iter()
+                    .find(|o| o.uri == edit.uri && o.has_indexed(edit))
+                {
+                    Some(fresh) => {
+                        indexed.push(fresh.clone());
+                        false
+                    }
+                    None => true,
                 }
-                None => true,
-            }
-        });
+            });
+        }
         for shown in self.mine.iter_mut().chain(&mut self.explore) {
             if let Some(copy) = self
                 .sent_edits
                 .iter()
+                .chain(&self.uploads)
                 .chain(&indexed)
                 .find(|o| o.uri == shown.uri)
             {
                 shown.clone_from(copy);
+            }
+        }
+        let observer = self.observer();
+        let in_explore: Vec<Occurrence> = self
+            .uploads
+            .iter()
+            .filter(|o| {
+                o.matches(&self.filters, observer) && self.area.as_ref().is_none_or(|a| o.is_in(a))
+            })
+            .cloned()
+            .collect();
+        for (list, uploads) in [
+            (&mut self.mine, &self.uploads),
+            (&mut self.explore, &in_explore),
+        ] {
+            // Oldest first, so the newest ends up on top.
+            for upload in uploads {
+                if !list.iter().any(|o| o.uri == upload.uri) {
+                    list.insert(0, upload.clone());
+                }
             }
         }
     }
@@ -1014,6 +1045,7 @@ impl App for Observing {
                             model.explore.retain(|o| o.uri != uri);
                             model.mine.retain(|o| o.uri != uri);
                             model.sent_edits.retain(|o| o.uri != uri);
+                            model.uploads.retain(|o| o.uri != uri);
                             model.deleted.push(uri);
                         }
                         commands.push(model.save_explore_cache());
@@ -1054,7 +1086,21 @@ impl App for Observing {
                         // The server indexes the edit a moment after saving
                         // it, so the reloads below can still return the
                         // occurrence as it was.
-                        let cid = serde_json::from_str::<SavedRecord>(&body).map(|r| r.cid);
+                        let saved = serde_json::from_str::<SavedRecord>(&body).ok();
+                        // A new occurrence, which the reloads below can
+                        // still leave out.
+                        let new_uri = saved.as_ref().and_then(|r| r.uri.clone());
+                        if let (None, Some(uri), Some(cid), Some(user)) = (
+                            &draft.remote_uri,
+                            new_uri,
+                            saved.as_ref().map(|r| r.cid.clone()),
+                            &model.user,
+                        ) {
+                            let upload = Occurrence::uploaded(&draft, uri, cid, user);
+                            model.uploads.push(upload);
+                            model.show_sent_edits(&[]);
+                        }
+                        let cid = saved.map(|r| r.cid).ok_or(());
                         let shown = model
                             .mine
                             .iter()

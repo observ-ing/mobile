@@ -19,6 +19,8 @@ pub struct MeResponse {
 #[derive(Deserialize, Debug)]
 pub struct SavedRecord {
     pub cid: String,
+    #[serde(default)]
+    pub uri: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -226,6 +228,44 @@ impl Occurrence {
                 .collect(),
             ..self.clone()
         }
+    }
+
+    /// A new occurrence as it will be once the server has indexed `draft`,
+    /// which it saved at `uri` as revision `cid`. Like [`Self::with_edit`],
+    /// it leaves out the photos, which the draft only has as local files.
+    pub fn uploaded(draft: &Draft, uri: String, cid: String, observer: &User) -> Self {
+        let blank = Self {
+            uri,
+            cid: None,
+            observer: Observer {
+                did: observer.did.clone(),
+                handle: Some(observer.handle.clone()),
+                display_name: observer.display_name.clone(),
+                avatar: observer.avatar.clone(),
+            },
+            community_id: None,
+            effective_taxonomy: None,
+            event_date: None,
+            location: None,
+            organism_quantity: None,
+            organism_quantity_type: None,
+            occurrence_remarks: None,
+            event_remarks: None,
+            images: vec![],
+            external_records: vec![],
+            // Set by the server when it indexes the record; nothing here
+            // reads it.
+            created_at: String::new(),
+        };
+        blank.with_edit(draft, cid)
+    }
+
+    /// Whether this occurrence lies in `area`.
+    pub fn is_in(&self, area: &Bbox) -> bool {
+        self.location.as_ref().is_some_and(|l| {
+            (area.min_lat..=area.max_lat).contains(&l.latitude)
+                && (area.min_lng..=area.max_lng).contains(&l.longitude)
+        })
     }
 
     /// Whether the server has indexed `edit`, made by [`Self::with_edit`].
