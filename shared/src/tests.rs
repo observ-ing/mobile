@@ -199,6 +199,7 @@ fn photo(path: &str) -> NewPhoto {
         path: path.into(),
         latitude: None,
         longitude: None,
+        accuracy_meters: None,
         taken_at: None,
     }
 }
@@ -325,6 +326,7 @@ fn an_imported_draft_takes_location_and_time_from_the_photos() {
             NewPhoto {
                 latitude: Some(36.0),
                 longitude: Some(-121.0),
+                accuracy_meters: Some(25),
                 taken_at: Some("2026-10-01T08:30:00-07:00".into()),
                 ..photo("b.jpg")
             },
@@ -342,6 +344,7 @@ fn an_imported_draft_takes_location_and_time_from_the_photos() {
         (draft.latitude, draft.longitude),
         (Some(36.0), Some(-121.0))
     );
+    assert_eq!(draft.uncertainty_meters, Some(25));
     assert_eq!(
         draft.event_date.as_deref(),
         Some("2026-10-01T08:30:00-07:00")
@@ -826,6 +829,7 @@ fn explore_occurrences_carry_what_grid_cards_show() {
     );
     assert_eq!(card.rank.as_deref(), Some("species"));
     assert_eq!(card.image_urls.len(), 2);
+    assert_eq!(card.uncertainty_meters, Some(30));
 }
 
 #[test]

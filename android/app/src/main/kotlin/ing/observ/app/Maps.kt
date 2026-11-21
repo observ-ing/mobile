@@ -15,6 +15,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.maplibre.android.annotations.Polygon
+import org.maplibre.android.annotations.PolygonOptions
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
@@ -23,6 +28,52 @@ import org.maplibre.android.maps.MapView
 fun mapStyle(dark: Boolean): String {
     val name = if (dark) "dark-matter" else "voyager"
     return "https://basemaps.cartocdn.com/gl/$name-gl-style/style.json"
+}
+
+/** Mean radius of the Earth, in meters. */
+private const val EARTH_RADIUS = 6_371_000.0
+
+/**
+ * Points around a circle of [meters] about [center], close enough for the
+ * distances a location's accuracy spans.
+ */
+private fun circle(center: LatLng, meters: Double, points: Int = 64): List<LatLng> {
+    val latitude = Math.toDegrees(meters / EARTH_RADIUS)
+    val longitude = latitude / Math.cos(Math.toRadians(center.latitude))
+    return (0..points).map {
+        val angle = 2 * Math.PI * it / points
+        LatLng(
+            center.latitude + latitude * Math.sin(angle),
+            center.longitude + longitude * Math.cos(angle),
+        )
+    }
+}
+
+/**
+ * Draw how far from [center] a location may be, as a translucent circle of
+ * [meters] in [color] (an ARGB color, such as the theme's primary).
+ */
+fun MapLibreMap.addAccuracyCircle(center: LatLng, meters: Int, color: Int): Polygon =
+    addPolygon(
+        PolygonOptions()
+            .addAll(circle(center, meters.toDouble()))
+            // The fill's opacity is set apart from its color, whose own
+            // alpha the map ignores; it doesn't apply to the outline.
+            .fillColor(color)
+            .alpha(0.2f)
+            .strokeColor(color),
+    )
+
+/**
+ * Center the camera on [center] at [zoom], or further out if needed to show
+ * all of an accuracy circle of [meters].
+ */
+fun MapLibreMap.frame(center: LatLng, meters: Int?, zoom: Double, padding: Int = 48) {
+    val fitted = meters?.let {
+        val bounds = LatLngBounds.Builder().includes(circle(center, it.toDouble())).build()
+        getCameraForLatLngBounds(bounds, intArrayOf(padding, padding, padding, padding))?.zoom
+    }
+    moveCamera(CameraUpdateFactory.newLatLngZoom(center, minOf(zoom, fitted ?: zoom)))
 }
 
 /**

@@ -678,12 +678,18 @@ struct OccurrenceDetail: View {
             }
             if let latitude = shown.latitude, let longitude = shown.longitude {
                 Section("Location") {
-                    PointMap(latitude: latitude, longitude: longitude)
-                        .frame(height: 200)
-                        .listRowInsets(EdgeInsets())
-                    Text(String(format: "%.5f, %.5f", latitude, longitude))
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    PointMap(
+                        latitude: latitude, longitude: longitude,
+                        accuracyMeters: shown.uncertaintyMeters
+                    )
+                    .frame(height: 200)
+                    .listRowInsets(EdgeInsets())
+                    Text(
+                        String(format: "%.5f, %.5f", latitude, longitude)
+                            + (shown.uncertaintyMeters.map { " " + Accuracy.display($0) } ?? "")
+                    )
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 }
             }
         }

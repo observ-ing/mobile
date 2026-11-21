@@ -40,6 +40,8 @@ pub struct NewPhoto {
     pub path: String,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
+    /// How far off the position may be, from the photo's GPS metadata.
+    pub accuracy_meters: Option<i32>,
     /// ISO 8601 capture time from the photo's metadata.
     pub taken_at: Option<String>,
 }

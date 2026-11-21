@@ -121,6 +121,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
@@ -896,18 +897,23 @@ private fun OccurrenceDetails(occurrence: OccurrenceView) {
         val latitude = occurrence.latitude
         val longitude = occurrence.longitude
         if (latitude != null && longitude != null) {
+            val uncertainty = occurrence.uncertaintyMeters
+            val circleColor = MaterialTheme.colorScheme.primary.toArgb()
             SectionCard {
                 MapLibreView(
                     Modifier.fillMaxWidth().height(220.dp),
                     onReady = { map ->
                         val position = LatLng(latitude, longitude)
                         map.uiSettings.setAllGesturesEnabled(false)
-                        map.moveCamera(CameraUpdateFactory.newLatLngZoom(position, 12.0))
+                        map.frame(position, uncertainty, 12.0)
+                        uncertainty?.let { map.addAccuracyCircle(position, it, circleColor) }
                         map.addMarker(MarkerOptions().position(position))
                     },
                 )
                 Detail(
-                    "Location", "%.5f, %.5f".format(latitude, longitude),
+                    "Location",
+                    "%.5f, %.5f".format(latitude, longitude) +
+                        uncertainty?.let { "\n" + Accuracy.display(it) }.orEmpty(),
                     Modifier.padding(16.dp),
                 )
             }

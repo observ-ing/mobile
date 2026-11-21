@@ -349,7 +349,10 @@ class PhotoStore(private val context: Context) {
         val path = "${UUID.randomUUID()}.jpg"
         file(path).outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         val position = exif.latLong
-        NewPhoto(path, position?.get(0), position?.get(1), takenAt(exif))
+        // The GPS's estimate of its horizontal error, when the camera kept it.
+        val accuracy = exif.getAttributeDouble(ExifInterface.TAG_GPS_H_POSITIONING_ERROR, -1.0)
+            .takeIf { position != null && it >= 0 }?.let { Math.round(it).toInt() }
+        NewPhoto(path, position?.get(0), position?.get(1), accuracy, takenAt(exif))
     } catch (error: IOException) {
         null
     }
@@ -439,6 +442,12 @@ class PhotoStore(private val context: Context) {
     private companion object {
         const val MAX_PIXELS = 3000
     }
+}
+
+/** How far a location may be off, as shown beside it. */
+object Accuracy {
+    fun display(meters: Int): String =
+        if (meters < 1000) "±$meters m" else "±%.1f km".format(meters / 1000.0)
 }
 
 object Dates {

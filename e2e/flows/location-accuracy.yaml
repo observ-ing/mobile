@@ -1,0 +1,28 @@
+# An occurrence's location shows how accurate it is, on the detail screen
+# and in the editor, and opening the map without moving it keeps it.
+appId: ing.observ.app
+name: A location's accuracy shows and is kept
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "uncertaintyMeters": 30}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- assertVisible: .*±30 m.*
+- tapOn: Edit
+- assertVisible: .*±30 m.*
+# On iOS the detail screen's coordinates stay in the hierarchy, off screen.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Location, 37\.80000.*
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: .*37\.80000.*
+- tapOn: Done
+- assertVisible: .*±30 m.*

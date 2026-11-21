@@ -44,8 +44,17 @@ final class PhotoStore: Sendable {
             path: path,
             latitude: coordinate?.latitude,
             longitude: coordinate?.longitude,
+            accuracyMeters: coordinate == nil ? nil : Self.accuracy(properties),
             takenAt: Self.takenAt(properties)
         )
+    }
+
+    /// The GPS's estimate of its horizontal error, when the camera kept it.
+    private static func accuracy(_ properties: [CFString: Any]) -> Int32? {
+        guard let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any],
+              let error = gps[kCGImagePropertyGPSHPositioningError] as? Double, error >= 0
+        else { return nil }
+        return Int32(error.rounded())
     }
 
     private static func coordinate(_ properties: [CFString: Any]) -> CLLocationCoordinate2D? {

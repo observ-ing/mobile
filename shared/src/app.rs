@@ -307,6 +307,8 @@ pub struct OccurrenceView {
     pub event_date: Option<String>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
+    /// How far from the coordinates the occurrence may have been.
+    pub uncertainty_meters: Option<i32>,
     pub remarks: Option<String>,
     pub thumb_url: Option<String>,
     pub image_urls: Vec<String>,
@@ -701,6 +703,10 @@ impl Model {
             event_date: occurrence.event_date.clone(),
             latitude: occurrence.location.as_ref().map(|l| l.latitude),
             longitude: occurrence.location.as_ref().map(|l| l.longitude),
+            uncertainty_meters: occurrence
+                .location
+                .as_ref()
+                .and_then(|l| l.uncertainty_meters),
             remarks: occurrence.occurrence_remarks.clone(),
             thumb_url: image_urls
                 .first()
@@ -788,7 +794,7 @@ impl App for Observing {
             } => {
                 let located = photos
                     .iter()
-                    .find_map(|p| Some((p.latitude?, p.longitude?)));
+                    .find_map(|p| Some((p.latitude?, p.longitude?, p.accuracy_meters)));
                 let event_date = photos
                     .iter()
                     .find_map(|p| p.taken_at.clone())
@@ -800,7 +806,7 @@ impl App for Observing {
                     retained_images: vec![],
                     latitude: located.map(|l| l.0),
                     longitude: located.map(|l| l.1),
-                    uncertainty_meters: None,
+                    uncertainty_meters: located.and_then(|l| l.2),
                     event_date: Some(event_date),
                     remarks: String::new(),
                     taxon: None,

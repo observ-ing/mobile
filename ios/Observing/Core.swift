@@ -263,6 +263,13 @@ enum Keychain {
     }
 }
 
+/// How far a location may be off, as shown beside it.
+enum Accuracy {
+    static func display(_ meters: Int32) -> String {
+        meters < 1000 ? "±\(meters) m" : String(format: "±%.1f km", Double(meters) / 1000)
+    }
+}
+
 enum Dates {
     private static let internet: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()

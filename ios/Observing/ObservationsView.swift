@@ -460,7 +460,9 @@ struct DraftEditor: View {
             }
             Section {
                 NavigationLink {
-                    LocationPicker(initial: coordinate(draft)) { picked in
+                    LocationPicker(
+                        initial: coordinate(draft), accuracyMeters: draft.uncertaintyMeters
+                    ) { picked in
                         core.update(.setLocation(
                             id: id, latitude: picked.latitude, longitude: picked.longitude,
                             uncertaintyMeters: nil
@@ -469,8 +471,13 @@ struct DraftEditor: View {
                 } label: {
                     LabeledContent("Location") {
                         if let latitude = draft.latitude, let longitude = draft.longitude {
-                            Text(String(format: "%.5f, %.5f", latitude, longitude))
-                                .monospacedDigit()
+                            VStack(alignment: .trailing) {
+                                Text(String(format: "%.5f, %.5f", latitude, longitude))
+                                if let accuracy = draft.uncertaintyMeters {
+                                    Text(Accuracy.display(accuracy))
+                                }
+                            }
+                            .monospacedDigit()
                         } else {
                             Text("None")
                         }

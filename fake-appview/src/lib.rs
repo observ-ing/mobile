@@ -223,6 +223,9 @@ pub struct SeedOccurrence {
     pub latitude: f64,
     #[serde(default = "default_longitude")]
     pub longitude: f64,
+    /// How far off its coordinates may be.
+    #[serde(default)]
+    pub uncertainty_meters: Option<i64>,
     #[serde(default)]
     pub remarks: Option<String>,
     /// How many photos it has.
@@ -253,6 +256,7 @@ impl Seed {
             event_date: Some(date.into()),
             latitude: default_latitude(),
             longitude: default_longitude(),
+            uncertainty_meters: None,
             remarks: None,
             photos: 0,
         };
@@ -305,7 +309,7 @@ impl World {
                 event_date: s.event_date.clone(),
                 latitude: s.latitude,
                 longitude: s.longitude,
-                uncertainty_meters: None,
+                uncertainty_meters: s.uncertainty_meters,
                 remarks: s.remarks.clone(),
                 images,
             };

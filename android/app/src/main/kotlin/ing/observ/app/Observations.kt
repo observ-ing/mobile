@@ -92,6 +92,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -115,6 +116,7 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.maplibre.android.annotations.Polygon
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
@@ -565,6 +567,7 @@ fun DraftScreen(
                             )
                         },
                         supportingContent = {
+                            draft.uncertaintyMeters?.let { Text(Accuracy.display(it)) }
                             if (!draft.canSubmit) {
                                 Text(
                                     "Needed before this can be uploaded.",
@@ -1026,7 +1029,8 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                     TextButton(
                         enabled = center != null,
                         onClick = {
-                            center?.let {
+                            // Unmoved, the location and its accuracy stand.
+                            center?.takeIf { moved }?.let {
                                 core.update(Event.SetLocation(draftId, it.latitude, it.longitude, null))
                             }
                             navigation.popBackStack()
@@ -1036,20 +1040,30 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
             )
         },
     ) { padding ->
+        val circleColor = MaterialTheme.colorScheme.primary.toArgb()
+        // The accuracy of the location as it was, which no longer applies
+        // once the user moves the map.
+        val shownAccuracy = remember { arrayOfNulls<Polygon>(1) }
         Box(Modifier.padding(padding).fillMaxSize()) {
             MapLibreView(
                 Modifier.fillMaxSize(),
                 onReady = { map ->
                     val latitude = draft?.latitude
                     val longitude = draft?.longitude
-                    if (center == null && latitude != null && longitude != null) {
-                        map.moveCamera(
-                            CameraUpdateFactory.newLatLngZoom(LatLng(latitude, longitude), 14.0),
-                        )
+                    if (latitude != null && longitude != null) {
+                        val position = LatLng(latitude, longitude)
+                        if (center == null) map.frame(position, draft.uncertaintyMeters, 14.0)
+                        if (!moved) {
+                            draft.uncertaintyMeters?.let {
+                                shownAccuracy[0] = map.addAccuracyCircle(position, it, circleColor)
+                            }
+                        }
                     }
                     map.addOnCameraMoveStartedListener { reason ->
                         if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
                             moved = true
+                            shownAccuracy[0]?.let(map::removeAnnotation)
+                            shownAccuracy[0] = null
                         }
                     }
                     map.addOnCameraIdleListener {
