@@ -361,6 +361,9 @@ class PhotoStore(private val context: Context) {
         NewPhoto(path, position?.get(0), position?.get(1), accuracy, takenAt(exif))
     } catch (error: IOException) {
         null
+    } catch (error: SecurityException) {
+        // A photo shared by another app whose access has ended.
+        null
     }
 
     private fun takenAt(exif: ExifInterface): String? {

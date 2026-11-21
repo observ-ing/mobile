@@ -16,12 +16,15 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: Observing
+      - path: Common
     dependencies:
       - package: Shared
       - package: SharedTypes
       - package: MapLibre
+      - target: ShareExtension
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: ing.observ.app
+      CODE_SIGN_ENTITLEMENTS: Observing/Observing.entitlements
       SWIFT_VERSION: "5.0"
       TARGETED_DEVICE_FAMILY: "1,2"
       GENERATE_INFOPLIST_FILE: YES
@@ -42,3 +45,21 @@ targets:
     scheme:
       management:
         shared: true
+  # Shares photos from other apps' share sheets into the app.
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: ShareExtension
+      - path: Common
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: ing.observ.app.share
+      SWIFT_VERSION: "5.0"
+      TARGETED_DEVICE_FAMILY: "1,2"
+      GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_FILE: ShareExtension/Info.plist
+      INFOPLIST_KEY_CFBundleDisplayName: Observ.ing
+      CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
+      MARKETING_VERSION: "0.1.0"
+      CURRENT_PROJECT_VERSION: "1"

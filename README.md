@@ -15,6 +15,7 @@ https://github.com/observ-ing/core, but I figured I'd share what I've got.
   I/O itself; it asks the shell for it through effects (HTTP, key-value
   storage, device location, photo uploads).
 - `ios/`: SwiftUI shell. `Observing/Core.swift` carries out the effects.
+  `ShareExtension/` puts the app in other apps' share sheets.
 - `android/`: Compose shell. `app/.../Core.kt` carries out the effects.
 - `fake-appview/`: a stand-in for the observ.ing server, for end-to-end tests.
 - `e2e/`: end-to-end [Maestro](https://maestro.dev) flows that drive the apps.
@@ -85,6 +86,11 @@ adb shell am start -S -n ing.observ.app/.MainActivity \
   JPEGs. Submitting a draft queues it; the queue uploads one draft at a time
   whenever the device is online and signed in. Deleting an observation
   queues the deletion the same way and hides the observation at once.
+- **Sharing.** Photos shared from another app start a new observation.
+  On Android the share opens the app itself. On iOS a share extension
+  copies the photos into the `group.ing.observ.app` app group and opens
+  the app, which makes the observation when it next comes to the front;
+  signing for a device needs a team that can provide app groups.
 - **Sign-in.** observ.ing accepts its session token as a Bearer header but
   only issues it as a cookie, so the app shows the sign-in in a web view and
   reads the `session` cookie afterwards.

@@ -1,6 +1,7 @@
 package ing.observ.app
 
 import android.Manifest
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -50,6 +52,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import coil3.compose.AsyncImage
 import ing.observ.app.types.OccurrenceView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.offline.OfflineManager
 
@@ -64,8 +68,21 @@ class MainActivity : ComponentActivity() {
         // Before the core starts, which the first activity of a process does.
         LaunchArguments.read(intent)
         val core = (application as ObservingApp).core
-        setContent { ObservingTheme { App(core) } }
+        // A recreated activity has handled its photos already.
+        val shared = if (savedInstanceState == null) sharedPhotos(intent) else emptyList()
+        setContent { ObservingTheme { App(core, shared) } }
     }
+}
+
+/** The photos another app shared into this one, if it was opened that way. */
+private fun sharedPhotos(intent: Intent): List<Uri> = when (intent.action) {
+    Intent.ACTION_SEND -> listOfNotNull(
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java),
+    )
+    Intent.ACTION_SEND_MULTIPLE ->
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            .orEmpty()
+    else -> emptyList()
 }
 
 @Composable
@@ -87,10 +104,20 @@ private const val OCCURRENCE_ROUTE = "occurrence?uri={uri}"
 /** `new` marks a new observation just started, shown as a full-screen dialog. */
 private const val DRAFT_ROUTE = "draft/{id}?new={new}"
 
+/** The app's screens. [shared] photos, from another app, start a new observation. */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun App(core: Core) {
+fun App(core: Core, shared: List<Uri>) {
     val navigation = rememberNavController()
+    LaunchedEffect(Unit) {
+        if (shared.isEmpty()) return@LaunchedEffect
+        val photos = withContext(Dispatchers.IO) { shared.mapNotNull(core.photos::save) }
+        // Like photos chosen in the app: their own location, if any, rather
+        // than where the device is now.
+        if (photos.isNotEmpty()) {
+            navigation.openNewDraft(core.newDraft(photos, useDeviceLocation = false))
+        }
+    }
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { core.locationPermissionAnswered() }

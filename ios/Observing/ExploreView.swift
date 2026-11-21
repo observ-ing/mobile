@@ -7,6 +7,7 @@ import SwiftUI
 /// show and adds an observation.
 struct ExploreView: View {
     @Environment(Core.self) private var core
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showFilters = false
     @State private var showQueue = false
     @State private var showAccount = false
@@ -99,6 +100,12 @@ struct ExploreView: View {
             // The user's own occurrences, which editing starts from and
             // which refresh older copies in explore.
             .task(id: core.view.user?.did) { core.update(.loadMine) }
+            // Photos shared from another app, which wait until the app is
+            // in front.
+            .onOpenURL { _ in openShared() }
+            .onChange(of: scenePhase, initial: true) {
+                if scenePhase == .active { openShared() }
+            }
         }
     }
 
@@ -201,6 +208,20 @@ struct ExploreView: View {
 
     private func open(_ id: String) {
         newDraft = DraftRoute(id: id)
+    }
+
+    /// Make each share waiting from another app a new observation, as for
+    /// photos chosen here, and open the last one, unless the editor is
+    /// already open with another; the rest wait in the upload queue.
+    private func openShared() {
+        var last: String?
+        for share in SharedPhotos.take() {
+            let photos = share.compactMap(core.photos.save)
+            if !photos.isEmpty {
+                last = core.newDraft(photos: photos, useDeviceLocation: false)
+            }
+        }
+        if let last, newDraft == nil { open(last) }
     }
 
     @ViewBuilder private var status: some View {

@@ -7,6 +7,18 @@
 	<!-- The observ.ing server, from the OBSERVING_URL build setting. -->
 	<key>ObservingURL</key>
 	<string>$(OBSERVING_URL)</string>
+	<!-- observing://shared, which the share extension opens. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>ing.observ.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>observing</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Plain HTTP to local addresses only, for a local appview. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
