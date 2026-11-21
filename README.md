@@ -86,6 +86,10 @@ adb shell am start -S -n ing.observ.app/.MainActivity \
   JPEGs. Submitting a draft queues it; the queue uploads one draft at a time
   whenever the device is online and signed in. Deleting an observation
   queues the deletion the same way and hides the observation at once.
+- **Before the server indexes an upload.** The server indexes what it saves a
+  moment later, so until a reload brings back its copy, the app shows the
+  observation as sent, with its photos from the device, and checks again
+  a few times over the next 45 seconds.
 - **Sharing.** Photos shared from another app start a new observation.
   On Android the share opens the app itself. On iOS a share extension
   copies the photos into the `group.ing.observ.app` app group and opens

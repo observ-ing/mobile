@@ -7,8 +7,8 @@ use serde_json::{Value as Json, json};
 
 use crate::{
     DRAFTS_KEY, EXPLORE_CACHE_KEY, EXPLORE_MODE_KEY, Effect, Event, GRID_SIZE_KEY, Model,
-    Observing, ViewModel, YOURS_KEY,
-    capabilities::{FileOperation, FileResult, Fix, LocationResult},
+    Observing, SENT_KEY, ViewModel, YOURS_KEY,
+    capabilities::{DelayResult, FileOperation, FileResult, Fix, LocationResult},
     model::{Bbox, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, TaxonPick},
 };
 
@@ -158,6 +158,23 @@ impl Shell {
         Some(request)
     }
 
+    /// Let the pending wait, if any, run out.
+    fn finish_delay(&mut self) -> bool {
+        let Some(position) = self
+            .effects
+            .iter()
+            .position(|e| matches!(e, Effect::Delay(_)))
+        else {
+            return false;
+        };
+        let Some(Effect::Delay(mut request)) = self.effects.remove(position) else {
+            unreachable!()
+        };
+        request.resolve(DelayResult::Elapsed).unwrap();
+        self.settle();
+        true
+    }
+
     fn deleted_files(&self) -> Vec<String> {
         self.effects
             .iter()
@@ -210,6 +227,7 @@ fn started(token: Option<&str>, online: bool) -> Shell {
         token: token.map(Into::into),
         online,
         base_url: None,
+        photos_url: Some("file:///photos/".into()),
     });
     shell
 }
@@ -2044,7 +2062,9 @@ fn a_saved_edit_adding_only_a_photo_is_marked() {
     shell.send(Event::SaveDraft { id: "e1".into() });
     let shown = &shell.view().explore[0];
     assert!(shown.has_unsent_changes);
-    assert_eq!(shown.image_urls.len(), 1);
+    // The server's photo, then the one added, from the device.
+    assert_eq!(shown.image_urls.len(), 2);
+    assert_eq!(shown.image_urls[1], "file:///photos/new.jpg");
 }
 
 #[test]
@@ -2058,4 +2078,143 @@ fn a_queued_edit_shows_until_the_server_has_it() {
     let shown = &shell.view().explore[0];
     assert_eq!(shown.remarks.as_deref(), Some("by the creek"));
     assert!(shown.has_unsent_changes);
+}
+
+const NEW: &str = "at://me/occ/new";
+
+/// The user's own list, with the new upload indexed with a photo.
+fn indexed_upload() -> Json {
+    let mut indexed = occurrence(NEW, "Quercus agrifolia", None);
+    indexed["cid"] = json!("c1");
+    indexed["images"] = json!([{"url": "/media/blob/did:plc:me/bafyserver"}]);
+    json!({"occurrences": [indexed]})
+}
+
+#[test]
+fn an_uploaded_photo_shows_from_the_device_until_the_server_has_it() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    let shown = &shell.view().explore[0];
+    assert_eq!(shown.image_urls, vec!["file:///photos/d1.jpg"]);
+    assert_eq!(shown.thumb_url.as_deref(), Some("file:///photos/d1.jpg"));
+    assert!(!shell.deleted_files().contains(&"d1.jpg".to_string()));
+
+    shell.answer_json("/api/profiles/did%3Aplc%3Ame/feed", indexed_upload());
+    let shown = &shell.view().explore[0];
+    assert_eq!(
+        shown.image_urls,
+        vec!["https://observ.ing/media/blob/did:plc:me/bafyserver"]
+    );
+    assert!(shell.deleted_files().contains(&"d1.jpg".to_string()));
+}
+
+#[test]
+fn the_app_checks_again_for_an_upload_the_server_has_not_indexed() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": []}),
+    );
+    assert!(shell.http_urls().is_empty(), "{:?}", shell.http_urls());
+    assert!(shell.finish_delay());
+    shell.answer_json("/api/profiles/did%3Aplc%3Ame/feed", indexed_upload());
+    assert!(shell.view().explore[0].image_urls[0].starts_with("https://"));
+    // Nothing left to check, so the next wait ends with no request.
+    shell.finish_delay();
+    assert!(shell.http_urls().is_empty(), "{:?}", shell.http_urls());
+    assert!(!shell.finish_delay());
+}
+
+#[test]
+fn the_app_stops_checking_after_a_while() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": []}),
+    );
+    let mut checks = 0;
+    while shell.finish_delay() {
+        checks += 1;
+        shell.answer_json(
+            "/api/profiles/did%3Aplc%3Ame/feed",
+            json!({"occurrences": []}),
+        );
+    }
+    assert_eq!(checks, 4);
+}
+
+#[test]
+fn an_upload_kept_out_of_reloads_ten_times_is_given_up() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    for _ in 0..10 {
+        assert_eq!(shell.view().mine.first().map(|o| o.uri.as_str()), Some(NEW));
+        shell.answer_json(
+            "/api/profiles/did%3Aplc%3Ame/feed",
+            json!({"occurrences": []}),
+        );
+        shell.send(Event::LoadMine);
+    }
+    shell.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": []}),
+    );
+    assert!(shell.view().mine.is_empty());
+    assert!(shell.deleted_files().contains(&"d1.jpg".to_string()));
+}
+
+#[test]
+fn an_upload_not_yet_indexed_is_kept_across_a_launch() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    let writes = shell.answer_storage();
+    let (_, sent) = writes
+        .iter()
+        .rev()
+        .find(|(key, _)| key == SENT_KEY)
+        .expect("sent occurrences saved");
+
+    let mut relaunched = started(Some("tok"), true);
+    relaunched.answer_read(SENT_KEY, sent);
+    relaunched.answer_storage();
+    relaunched.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:me", "handle": "me.test"}}),
+    );
+    relaunched.answer_json("/api/feeds/explore", json!({"occurrences": []}));
+    relaunched.send(Event::LoadMine);
+    relaunched.answer_json(
+        "/api/profiles/did%3Aplc%3Ame/feed",
+        json!({"occurrences": []}),
+    );
+    let view = relaunched.view();
+    assert_eq!(view.mine[0].uri, NEW);
+    assert_eq!(view.mine[0].image_urls, vec!["file:///photos/d1.jpg"]);
+    assert_eq!(view.explore[0].uri, NEW);
+}
+
+#[test]
+fn a_sent_edit_shows_its_new_photo_until_the_server_has_it() {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::AddPhotos {
+        id: "e1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    upload
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://me/occ/1","cid":"c2"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    let shown = &shell.view().explore[0];
+    assert_eq!(shown.image_urls.len(), 2);
+    assert_eq!(shown.image_urls[1], "file:///photos/new.jpg");
+    assert!(!shell.deleted_files().contains(&"new.jpg".to_string()));
+}
+
+#[test]
+fn signing_out_deletes_the_photos_kept_for_sent_occurrences() {
+    let mut shell = uploaded_new_draft(Filters::default());
+    shell.send(Event::SignedOut);
+    assert!(shell.deleted_files().contains(&"d1.jpg".to_string()));
 }

@@ -1,5 +1,5 @@
-//! Capabilities specific to this app: the device's location, and uploads that
-//! include photo files the core never loads into memory.
+//! Capabilities specific to this app: the device's location, uploads that
+//! include photo files the core never loads into memory, and waiting.
 
 use std::future::Future;
 
@@ -99,4 +99,31 @@ where
     Event: Send + 'static,
 {
     Command::request_from_shell(operation)
+}
+
+/// Wait, so the core can check on something again later.
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DelayOperation {
+    pub millis: u64,
+}
+
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub enum DelayResult {
+    Elapsed,
+}
+
+impl Operation for DelayOperation {
+    type Output = DelayResult;
+}
+
+#[must_use]
+pub fn delay<Effect, Event>(
+    millis: u64,
+) -> RequestBuilder<Effect, Event, impl Future<Output = DelayResult>>
+where
+    Effect: Send + From<Request<DelayOperation>> + 'static,
+    Event: Send + 'static,
+{
+    Command::request_from_shell(DelayOperation { millis })
 }

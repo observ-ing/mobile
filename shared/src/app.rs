@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     api::{self, MeResponse, Occurrence, OccurrenceList, SavedRecord, TaxaResponse},
     capabilities::{
-        FileOperation, FileResult, Fix, LocationOperation, current_location, file_request,
+        DelayOperation, FileOperation, FileResult, Fix, LocationOperation, current_location, delay,
+        file_request,
     },
     model::{
         Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, RemoteImage, TaxonPick,
@@ -28,6 +29,13 @@ pub const GRID_SIZE_KEY: &str = "grid_size";
 pub const EXPLORE_MODE_KEY: &str = "explore_mode";
 /// Whether "Yours" is on. The other filters are not kept between launches.
 pub const YOURS_KEY: &str = "yours";
+/// Occurrences sent but not yet indexed, with the photos kept for them.
+pub const SENT_KEY: &str = "sent";
+/// Reloads of the user's own occurrences that can leave out a sent one
+/// before it is given up, in case the server never indexes it.
+const SENT_MISSES: u32 = 10;
+/// How often, after a send, to check whether the server has indexed it.
+const SENT_CHECKS: u32 = 4;
 /// How many explore results are saved for viewing offline.
 const CACHED_OCCURRENCES: usize = 200;
 
@@ -63,6 +71,9 @@ pub enum Event {
         token: Option<String>,
         online: bool,
         base_url: Option<String>,
+        /// The `file:` URL of the shell's photo directory, where photos
+        /// shown from the device are.
+        photos_url: Option<String>,
     },
     ConnectivityChanged {
         online: bool,
@@ -175,6 +186,15 @@ pub enum Event {
     YoursLoaded(Option<Vec<u8>>),
     #[serde(skip)]
     #[facet(skip)]
+    SentLoaded(Option<Vec<u8>>),
+    /// Time to see whether the server has indexed what was sent.
+    #[serde(skip)]
+    #[facet(skip)]
+    CheckSent {
+        attempt: u32,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
     GotUser(#[facet(opaque)] ApiResult<MeResponse>),
     #[serde(skip)]
     #[facet(skip)]
@@ -231,11 +251,28 @@ pub enum Effect {
     KeyValue(KeyValueOperation),
     Location(LocationOperation),
     File(FileOperation),
+    Delay(DelayOperation),
+}
+
+/// An occurrence the server has saved but not yet indexed, shown in place of
+/// the server's older copy, or, new, at the top of the lists, until it has.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Sent {
+    pub occurrence: Occurrence,
+    /// A new occurrence rather than an edit.
+    pub new: bool,
+    /// The photos sent with it, kept on the device and shown until the
+    /// server's copy has them.
+    pub photos: Vec<String>,
+    /// Reloads of the user's own occurrences that came back without it.
+    #[serde(default)]
+    pub misses: u32,
 }
 
 #[derive(Default, Debug)]
 pub struct Model {
     pub base_url: String,
+    pub photos_url: String,
     pub token: Option<String>,
     pub user: Option<User>,
     pub online: bool,
@@ -252,12 +289,8 @@ pub struct Model {
     /// Bumped on every reload so answers to superseded requests are dropped.
     pub explore_generation: u32,
     pub mine: Vec<Occurrence>,
-    /// Edits the server has saved but not yet indexed, shown in place of the
-    /// server's older copies until it has.
-    pub sent_edits: Vec<Occurrence>,
-    /// New occurrences the server has saved but not yet indexed, shown at
-    /// the top of the lists they belong in until it has.
-    pub uploads: Vec<Occurrence>,
+    /// Edits and new occurrences the server has saved but not yet indexed.
+    pub sent: Vec<Sent>,
     /// Occurrences deleted this session, left out of what the server sends
     /// until it has indexed the deletion.
     pub deleted: Vec<String>,
@@ -435,13 +468,43 @@ impl Model {
         self.token = None;
         self.user = None;
         self.mine.clear();
-        self.sent_edits.clear();
-        self.uploads.clear();
+        let photos = self.sent.drain(..).flat_map(|s| s.photos).collect();
+        let forget = Command::all([Self::delete_photos(photos), self.persist_sent()]);
         if self.filters.mine {
             self.filters.mine = false;
-            return Command::all([self.persist_yours(), self.reload_explore()]);
+            return Command::all([forget, self.persist_yours(), self.reload_explore()]);
         }
-        Command::done()
+        forget
+    }
+
+    fn persist_sent(&self) -> Command<Effect, Event> {
+        let bytes = serde_json::to_vec(&self.sent).unwrap_or_default();
+        KeyValue::set(SENT_KEY, bytes).then_send(|_| Event::Stored)
+    }
+
+    /// Stop showing what was sent of the occurrence at `uri`.
+    fn forget_sent(&mut self, uri: &str) -> Command<Effect, Event> {
+        let mut photos = vec![];
+        self.sent.retain(|s| {
+            let keep = s.occurrence.uri != uri;
+            if !keep {
+                photos.extend(s.photos.clone());
+            }
+            keep
+        });
+        Command::all([Self::delete_photos(photos), self.persist_sent()])
+    }
+
+    /// Check again, after a wait, whether the server has indexed what was
+    /// sent: `attempt` is how many checks have been made.
+    fn check_sent_later(attempt: u32) -> Command<Effect, Event> {
+        if attempt >= SENT_CHECKS {
+            return Command::done();
+        }
+        // 3, 6, 12 and 24 seconds apart.
+        delay(3000 << attempt).then_send(move |_| Event::CheckSent {
+            attempt: attempt + 1,
+        })
     }
 
     fn persist_yours(&self) -> Command<Effect, Event> {
@@ -449,35 +512,40 @@ impl Model {
         KeyValue::set(YOURS_KEY, bytes).then_send(|_| Event::Stored)
     }
 
-    /// Show each sent edit in place of the server's copies until `fetched`,
-    /// just loaded from the server, shows it has indexed the edit; then show
-    /// the server's copy everywhere. Only fetched copies count, since the
-    /// lists already hold the sent edits themselves.
+    /// Show each sent occurrence in place of the server's copies until
+    /// `fetched`, just loaded from the server, shows it has indexed it; then
+    /// show the server's copy everywhere, and let go of the photos kept for
+    /// it. Only fetched copies count, since the lists already hold the sent
+    /// occurrences themselves. A new one is also put at the top of `mine`,
+    /// and of explore if it passes the filters, when a reload leaves it out.
     ///
-    /// New occurrences sent are shown the same way, and, until indexed, are
-    /// put at the top of `mine` and of explore, if they pass its filters,
-    /// when a reload leaves them out.
-    fn show_sent_edits(&mut self, fetched: &[Occurrence]) {
+    /// `from_mine` says `fetched` is the user's own occurrences, where a
+    /// sent one should be once indexed; after too many reloads without it,
+    /// it is given up.
+    fn show_sent(&mut self, fetched: &[Occurrence], from_mine: bool) -> Command<Effect, Event> {
+        let before = self.sent.clone();
         let mut indexed = vec![];
-        for sent in [&mut self.sent_edits, &mut self.uploads] {
-            sent.retain(|edit| {
-                match fetched
-                    .iter()
-                    .find(|o| o.uri == edit.uri && o.has_indexed(edit))
-                {
-                    Some(fresh) => {
-                        indexed.push(fresh.clone());
-                        false
-                    }
-                    None => true,
-                }
-            });
-        }
-        for shown in self.mine.iter_mut().chain(&mut self.explore) {
-            if let Some(copy) = self
-                .sent_edits
+        let mut done_with = vec![];
+        self.sent.retain_mut(|sent| {
+            let fresh = fetched
                 .iter()
-                .chain(&self.uploads)
+                .find(|o| o.uri == sent.occurrence.uri && o.has_indexed(&sent.occurrence));
+            if let Some(fresh) = fresh {
+                indexed.push(fresh.clone());
+            } else if from_mine {
+                sent.misses += 1;
+            }
+            let keep = fresh.is_none() && sent.misses < SENT_MISSES;
+            if !keep {
+                done_with.extend(sent.photos.clone());
+            }
+            keep
+        });
+        let sent: Vec<&Occurrence> = self.sent.iter().map(|s| &s.occurrence).collect();
+        for shown in self.mine.iter_mut().chain(&mut self.explore) {
+            if let Some(copy) = sent
+                .iter()
+                .copied()
                 .chain(&indexed)
                 .find(|o| o.uri == shown.uri)
             {
@@ -485,25 +553,31 @@ impl Model {
             }
         }
         let observer = self.observer();
-        let in_explore: Vec<Occurrence> = self
-            .uploads
+        let new: Vec<&Occurrence> = self
+            .sent
             .iter()
+            .filter(|s| s.new)
+            .map(|s| &s.occurrence)
+            .collect();
+        let in_explore: Vec<&Occurrence> = new
+            .iter()
+            .copied()
             .filter(|o| {
                 o.matches(&self.filters, observer) && self.area.as_ref().is_none_or(|a| o.is_in(a))
             })
-            .cloned()
             .collect();
-        for (list, uploads) in [
-            (&mut self.mine, &self.uploads),
-            (&mut self.explore, &in_explore),
-        ] {
+        for (list, uploads) in [(&mut self.mine, &new), (&mut self.explore, &in_explore)] {
             // Oldest first, so the newest ends up on top.
             for upload in uploads {
                 if !list.iter().any(|o| o.uri == upload.uri) {
-                    list.insert(0, upload.clone());
+                    list.insert(0, (*upload).clone());
                 }
             }
         }
+        if self.sent == before {
+            return Command::done();
+        }
+        Command::all([Self::delete_photos(done_with), self.persist_sent()])
     }
 
     /// Whether `draft` holds anything the server doesn't. An edit of an
@@ -683,27 +757,45 @@ impl Model {
     /// The occurrence as the user last saved an edit of it, while that edit
     /// hasn't reached the server, and whether the edit changes anything.
     /// Changes made since the save, which may yet be discarded, don't show.
-    fn with_saved_edit(&self, occurrence: &Occurrence) -> Option<(Occurrence, bool)> {
+    /// Also returns the photos the edit adds, which are on the device.
+    fn with_saved_edit(&self, occurrence: &Occurrence) -> Option<(Occurrence, bool, Vec<String>)> {
         let draft = self
             .drafts
             .iter()
             .find(|d| d.remote_uri.as_ref() == Some(&occurrence.uri) && !d.deleting)?
             .as_saved()?;
         let mut edited = occurrence.with_edit(&draft, String::new());
+        // Not a new revision until the server has it.
         edited.cid.clone_from(&occurrence.cid);
-        // Photos added in the edit aren't shown, but are a change.
         let changed = edited != *occurrence || !draft.photos.is_empty();
-        Some((edited, changed))
+        Some((edited, changed, draft.photos))
     }
 
     fn occurrence_view(&self, occurrence: &Occurrence) -> OccurrenceView {
+        // Photos sent but not yet on the server's copy, then any added in an
+        // edit saved since.
+        let mut local: Vec<String> = self
+            .sent
+            .iter()
+            .filter(|s| s.occurrence.uri == occurrence.uri)
+            .flat_map(|s| s.photos.clone())
+            .collect();
         match self.with_saved_edit(occurrence) {
-            Some((edited, changed)) => self.view_of(&edited, changed),
-            None => self.view_of(occurrence, false),
+            Some((edited, changed, photos)) => {
+                local.extend(photos);
+                self.view_of(&edited, changed, &local)
+            }
+            None => self.view_of(occurrence, false, &local),
         }
     }
 
-    fn view_of(&self, occurrence: &Occurrence, has_unsent_changes: bool) -> OccurrenceView {
+    /// `local` are photos to show from the device, after the server's.
+    fn view_of(
+        &self,
+        occurrence: &Occurrence,
+        has_unsent_changes: bool,
+        local: &[String],
+    ) -> OccurrenceView {
         let taxonomy = occurrence.effective_taxonomy.as_ref();
         let scientific_name = taxonomy
             .map(|t| t.scientific_name.clone())
@@ -712,6 +804,11 @@ impl Model {
             .images
             .iter()
             .map(|i| absolute(&self.base_url, &i.url))
+            .chain(
+                local
+                    .iter()
+                    .map(|path| format!("{}/{path}", self.photos_url)),
+            )
             .collect();
         let observer = &occurrence.observer;
         OccurrenceView {
@@ -738,6 +835,7 @@ impl Model {
                 .as_ref()
                 .and_then(|l| l.uncertainty_meters),
             remarks: occurrence.occurrence_remarks.clone(),
+            // A photo from the device is its own thumbnail.
             thumb_url: image_urls
                 .first()
                 .map(|u| u.replacen("/media/blob/", "/media/thumb/", 1)),
@@ -761,8 +859,13 @@ impl App for Observing {
                 token,
                 online,
                 base_url,
+                photos_url,
             } => {
                 model.base_url = base_url.unwrap_or_else(|| api::DEFAULT_BASE_URL.into());
+                model.photos_url = photos_url
+                    .unwrap_or_default()
+                    .trim_end_matches('/')
+                    .to_string();
                 model.token = token;
                 model.online = online;
                 let mut commands = vec![
@@ -774,6 +877,7 @@ impl App for Observing {
                     KeyValue::get(EXPLORE_MODE_KEY)
                         .then_send(|r| Event::ExploreModeLoaded(r.ok().flatten())),
                     KeyValue::get(YOURS_KEY).then_send(|r| Event::YoursLoaded(r.ok().flatten())),
+                    KeyValue::get(SENT_KEY).then_send(|r| Event::SentLoaded(r.ok().flatten())),
                     model.reload_explore(),
                 ];
                 if online && model.token.is_some() {
@@ -1088,8 +1192,7 @@ impl App for Observing {
                         if let Some(uri) = draft.remote_uri {
                             model.explore.retain(|o| o.uri != uri);
                             model.mine.retain(|o| o.uri != uri);
-                            model.sent_edits.retain(|o| o.uri != uri);
-                            model.uploads.retain(|o| o.uri != uri);
+                            commands.push(model.forget_sent(&uri));
                             model.deleted.push(uri);
                         }
                         commands.push(model.save_explore_cache());
@@ -1134,29 +1237,36 @@ impl App for Observing {
                         // A new occurrence, which the reloads below can
                         // still leave out.
                         let new_uri = saved.as_ref().and_then(|r| r.uri.clone());
-                        if let (None, Some(uri), Some(cid), Some(user)) = (
-                            &draft.remote_uri,
-                            new_uri,
-                            saved.as_ref().map(|r| r.cid.clone()),
-                            &model.user,
-                        ) {
-                            let upload = Occurrence::uploaded(&draft, uri, cid, user);
-                            model.uploads.push(upload);
-                            model.show_sent_edits(&[]);
+                        let cid = saved.map(|r| r.cid);
+                        let sent = match (&draft.remote_uri, new_uri, cid, &model.user) {
+                            (None, Some(uri), Some(cid), Some(user)) => {
+                                Some((Occurrence::uploaded(&draft, uri, cid, user), true))
+                            }
+                            (Some(uri), _, Some(cid), _) => model
+                                .mine
+                                .iter()
+                                .chain(&model.explore)
+                                .find(|o| &o.uri == uri)
+                                .map(|shown| (shown.with_edit(&draft, cid), false)),
+                            _ => None,
+                        };
+                        // The photos sent stay to be shown until the server
+                        // has them; the rest can go.
+                        let mut unused = draft.all_photos();
+                        if let Some((occurrence, new)) = sent {
+                            unused.retain(|p| !draft.photos.contains(p));
+                            commands.push(model.forget_sent(&occurrence.uri));
+                            model.sent.push(Sent {
+                                occurrence,
+                                new,
+                                photos: draft.photos.clone(),
+                                misses: 0,
+                            });
+                            commands.push(model.show_sent(&[], false));
+                            commands.push(model.persist_sent());
+                            commands.push(Model::check_sent_later(0));
                         }
-                        let cid = saved.map(|r| r.cid).ok_or(());
-                        let shown = model
-                            .mine
-                            .iter()
-                            .chain(&model.explore)
-                            .find(|o| Some(&o.uri) == draft.remote_uri.as_ref());
-                        if let (Some(shown), Ok(cid)) = (shown, cid) {
-                            let edit = shown.with_edit(&draft, cid);
-                            model.sent_edits.retain(|e| e.uri != edit.uri);
-                            model.sent_edits.push(edit);
-                            model.show_sent_edits(&[]);
-                        }
-                        commands.push(Model::delete_photos(draft.all_photos()));
+                        commands.push(Model::delete_photos(unused));
                         // The local copies predate the upload, and editing
                         // one again would send its old fields back.
                         commands.push(model.load_mine());
@@ -1300,10 +1410,10 @@ impl App for Observing {
                 } else {
                     model.explore = occurrences;
                 }
-                model.show_sent_edits(&fetched);
+                let shown = model.show_sent(&fetched, false);
                 model.explore_loaded = true;
                 model.explore_from_cache = false;
-                Command::all([model.save_explore_cache(), render()])
+                Command::all([shown, model.save_explore_cache(), render()])
             }
             Event::ExploreCacheLoaded(bytes) => {
                 let Some(saved) =
@@ -1321,6 +1431,7 @@ impl App for Observing {
             }
             Event::LoadMine => model.load_mine(),
             Event::GotMine(result) => {
+                let mut shown = Command::done();
                 if let Ok(mut list) = result {
                     list.occurrences.retain(|o| !model.deleted.contains(&o.uri));
                     // Explore can hold older copies of the same occurrences.
@@ -1331,9 +1442,32 @@ impl App for Observing {
                     }
                     model.mine = list.occurrences;
                     let fetched = model.mine.clone();
-                    model.show_sent_edits(&fetched);
+                    shown = model.show_sent(&fetched, true);
                 }
-                render()
+                Command::all([shown, render()])
+            }
+            Event::CheckSent { attempt } => {
+                if model.sent.is_empty() {
+                    return Command::done();
+                }
+                Command::all([model.load_mine(), Model::check_sent_later(attempt)])
+            }
+            Event::SentLoaded(bytes) => {
+                let Some(mut saved) =
+                    bytes.and_then(|b| serde_json::from_slice::<Vec<Sent>>(&b).ok())
+                else {
+                    return Command::done();
+                };
+                saved.retain(|s| {
+                    !model
+                        .sent
+                        .iter()
+                        .any(|m| m.occurrence.uri == s.occurrence.uri)
+                });
+                saved.append(&mut model.sent);
+                model.sent = saved;
+                let shown = model.show_sent(&[], false);
+                Command::all([shown, render()])
             }
             Event::SearchTaxa { query } => {
                 let query = query.trim().to_string();

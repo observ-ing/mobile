@@ -41,7 +41,8 @@ final class Core {
                         ?? (LaunchArguments.url == nil ? Keychain.token : nil)
                     self.update(.started(
                         token: token, online: online,
-                        baseUrl: self.baseURL.absoluteString
+                        baseUrl: self.baseURL.absoluteString,
+                        photosUrl: self.photos.url("").absoluteString
                     ))
                 }
             }
@@ -99,6 +100,12 @@ final class Core {
                 let result = await photos.perform(operation)
                 // swiftlint:disable:next force_try
                 resolve(id, try! result.bincodeSerialize())
+            }
+        case let .delay(operation):
+            Task {
+                try? await Task.sleep(for: .milliseconds(Int(operation.millis)))
+                // swiftlint:disable:next force_try
+                resolve(id, try! DelayResult.elapsed.bincodeSerialize())
             }
         }
     }

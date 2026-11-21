@@ -21,6 +21,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.exifinterface.media.ExifInterface
 import com.novi.serde.Bytes
 import ing.observ.app.shared.CoreFfi
+import ing.observ.app.types.DelayResult
 import ing.observ.app.types.Effect
 import ing.observ.app.types.Event
 import ing.observ.app.types.FileOperation
@@ -58,6 +59,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -118,6 +120,7 @@ class Core(application: Application) {
                 token,
                 connectivity.activeNetwork != null,
                 BASE_URL,
+                Uri.fromFile(photos.file("")).toString(),
             ),
         )
         // Registered for as long as the process lives, like the core itself.
@@ -159,6 +162,10 @@ class Core(application: Application) {
                 handle(ffi.resolve(request.id, currentLocation().bincodeSerialize()))
             }
             is Effect.File -> resolveAsync(request) { photos.perform(effect.value).bincodeSerialize() }
+            is Effect.Delay -> scope.launch {
+                delay(effect.value.millis.toLong())
+                handle(ffi.resolve(request.id, DelayResult.ELAPSED.bincodeSerialize()))
+            }
         }
     }
 
