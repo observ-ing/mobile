@@ -183,6 +183,9 @@ struct DraftEditor: View {
     @State private var showCamera = false
     @State private var showPicker = false
     @State private var picked: [PhotosPickerItem] = []
+    @State private var viewingPhotos = false
+    /// The photo open full screen, by its place among all the draft's photos.
+    @State private var photo = 0
     @State private var confirmDiscard = false
     @State private var confirmDelete = false
     @State private var confirmReset = false
@@ -320,6 +323,12 @@ struct DraftEditor: View {
             }
             .ignoresSafeArea()
         }
+        // Out here rather than on the photos, so it's outside the form, which
+        // is disabled while uploading, and a queued draft can start
+        // uploading while a photo is open.
+        .fullScreenCover(isPresented: $viewingPhotos) {
+            PhotoViewer(urls: photoURLs(draft), page: $photo)
+        }
         .photosPicker(
             isPresented: $showPicker, selection: $picked, maxSelectionCount: 10, matching: .images
         )
@@ -408,21 +417,44 @@ struct DraftEditor: View {
     private static let locationRow = "location"
     private static let notesRow = "notes"
 
+    /// The photos kept from the server, then those added here, as the strip
+    /// shows them.
+    private func photoURLs(_ draft: DraftView) -> [String] {
+        draft.retainedImages.map(\.url) + draft.photos.map { core.photos.url($0).absoluteString }
+    }
+
+    /// A photo in the strip, opening full screen when tapped.
+    private func photoButton(url: String, index: Int, of count: Int) -> some View {
+        Button {
+            photo = index
+            viewingPhotos = true
+        } label: {
+            Thumbnail(url: URL(string: url), size: 88)
+        }
+        // Plain, or a tap anywhere in the row would trigger every button in it.
+        .buttonStyle(.plain)
+        .accessibilityLabel("Photo \(index + 1) of \(count)")
+    }
+
     private func fields(_ draft: DraftView) -> some View {
         Form {
             Section {
                 ScrollView(.horizontal) {
                     HStack {
-                        ForEach(draft.retainedImages, id: \.cid) { image in
-                            Thumbnail(url: URL(string: image.url), size: 88)
+                        let urls = photoURLs(draft)
+                        ForEach(
+                            Array(draft.retainedImages.enumerated()), id: \.element.cid
+                        ) { index, image in
+                            photoButton(url: urls[index], index: index, of: urls.count)
                                 .contextMenu {
                                     Button("Remove", systemImage: "trash", role: .destructive) {
                                         core.update(.removeRetainedImage(id: id, cid: image.cid))
                                     }
                                 }
                         }
-                        ForEach(draft.photos, id: \.self) { path in
-                            Thumbnail(url: core.photos.url(path), size: 88)
+                        ForEach(Array(draft.photos.enumerated()), id: \.element) { offset, path in
+                            let index = draft.retainedImages.count + offset
+                            photoButton(url: urls[index], index: index, of: urls.count)
                                 .contextMenu {
                                     Button("Remove", systemImage: "trash", role: .destructive) {
                                         core.update(.removePhoto(id: id, path: path))

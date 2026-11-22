@@ -1,0 +1,23 @@
+# Tapping a photo in the editor opens it full screen, where the others are a
+# swipe away, to check it's the one meant. Closing it returns to the editor.
+appId: ing.observ.app
+name: A photo opens full screen from the editor
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10", "photos": 2}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- tapOn: Edit
+- tapOn: Photo 2 of 2
+- assertVisible: Close
+- assertVisible: 2 of 2
+- swipe:
+    direction: RIGHT
+- assertVisible: 1 of 2
+- tapOn: Close
+# Back in the editor.
+- assertNotVisible: Close
+- assertVisible: Photo 1 of 2

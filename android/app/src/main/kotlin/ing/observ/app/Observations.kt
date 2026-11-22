@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -369,6 +371,8 @@ fun DraftScreen(
     val uploading = draft.status is DraftStatus.Uploading
     var remarks by remember { mutableStateOf(draft.remarks) }
     var showMenu by remember { mutableStateOf(false) }
+    // The photo open full screen, by its place among all the draft's photos.
+    var viewingPhoto by rememberSaveable { mutableStateOf<Int?>(null) }
     var pickDate by remember { mutableStateOf(false) }
     var pickTime by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -472,17 +476,34 @@ fun DraftScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SectionCard {
+                    // The photos kept from the server, then those added here,
+                    // as the strip shows them.
+                    val photoUrls = draft.retainedImages.map { it.url } +
+                        draft.photos.map { Uri.fromFile(core.photos.file(it)).toString() }
+                    fun description(index: Int) = "Photo ${index + 1} of ${photoUrls.size}"
                     LazyRow(
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(draft.retainedImages, key = { it.cid }) { image ->
-                            RemovablePhoto(image.url) {
+                        itemsIndexed(
+                            draft.retainedImages,
+                            key = { _, image -> image.cid },
+                        ) { index, image ->
+                            RemovablePhoto(
+                                image.url,
+                                description(index),
+                                onView = { viewingPhoto = index },
+                            ) {
                                 core.update(Event.RemoveRetainedImage(id, image.cid))
                             }
                         }
-                        items(draft.photos, key = { it }) { path ->
-                            RemovablePhoto(core.photos.file(path)) {
+                        itemsIndexed(draft.photos, key = { _, path -> path }) { offset, path ->
+                            val index = draft.retainedImages.size + offset
+                            RemovablePhoto(
+                                core.photos.file(path),
+                                description(index),
+                                onView = { viewingPhoto = index },
+                            ) {
                                 core.update(Event.RemovePhoto(id, path))
                             }
                         }
@@ -527,6 +548,11 @@ fun DraftScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                    viewingPhoto?.takeIf { photoUrls.isNotEmpty() }?.let { page ->
+                        PhotoViewer(photoUrls, page.coerceAtMost(photoUrls.lastIndex)) {
+                            viewingPhoto = null
                         }
                     }
                 }
@@ -909,13 +935,30 @@ private fun DeletionScreen(core: Core, navigation: NavHostController, draft: Dra
     }
 }
 
+/** A photo in the editor, opening full screen when tapped, with its remove button. */
 @Composable
-private fun RemovablePhoto(model: Any, onRemove: () -> Unit) {
+private fun RemovablePhoto(
+    model: Any,
+    description: String,
+    onView: () -> Unit,
+    onRemove: () -> Unit,
+) {
     Box {
-        Thumbnail(model, 88.dp)
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClickLabel = "View full screen", onClick = onView)
+                .semantics { contentDescription = description },
+        ) {
+            Thumbnail(model, 88.dp)
+        }
         // A full-size target, with a dark backing so the icon shows on any
-        // photo.
-        IconButton(onClick = onRemove, Modifier.align(Alignment.TopEnd)) {
+        // photo. Nudged toward the corner, since in the corner itself the
+        // target reaches the photo's middle, where a tap to view it lands.
+        IconButton(
+            onClick = onRemove,
+            Modifier.align(Alignment.TopEnd).offset(8.dp, (-8).dp),
+        ) {
             Icon(
                 Icons.Filled.Close,
                 "Remove photo",
