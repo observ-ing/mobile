@@ -52,8 +52,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import coil3.compose.AsyncImage
 import ing.observ.app.types.OccurrenceView
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.offline.OfflineManager
 
@@ -109,15 +107,7 @@ private const val DRAFT_ROUTE = "draft/{id}?new={new}"
 @Composable
 fun App(core: Core, shared: List<Uri>) {
     val navigation = rememberNavController()
-    LaunchedEffect(Unit) {
-        if (shared.isEmpty()) return@LaunchedEffect
-        val photos = withContext(Dispatchers.IO) { shared.mapNotNull(core.photos::save) }
-        // Like photos chosen in the app: their own location, if any, rather
-        // than where the device is now.
-        if (photos.isNotEmpty()) {
-            navigation.openNewDraft(core.newDraft(photos, useDeviceLocation = false))
-        }
-    }
+    SharedPhotos(core, shared, navigation::openNewDraft)
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { core.locationPermissionAnswered() }

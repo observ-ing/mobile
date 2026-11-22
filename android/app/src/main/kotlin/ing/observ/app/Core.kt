@@ -373,6 +373,21 @@ class PhotoStore(private val context: Context) {
         null
     }
 
+    /**
+     * Whether Android hid where a photo was taken because the app can't access
+     * photo locations. It zeroes the GPS position rather than removing it.
+     */
+    fun locationHidden(source: Uri): Boolean = try {
+        val exif = context.contentResolver.openInputStream(source)?.use { ExifInterface(it) }
+        listOf(ExifInterface.TAG_GPS_LATITUDE, ExifInterface.TAG_GPS_LONGITUDE)
+            .map { exif?.getAttribute(it) }
+            .all { it != null && it.split(",").all { part -> part.trim() == "0/1" } }
+    } catch (error: IOException) {
+        false
+    } catch (error: SecurityException) {
+        false
+    }
+
     private fun takenAt(exif: ExifInterface): String? {
         val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: return null
         return try {
