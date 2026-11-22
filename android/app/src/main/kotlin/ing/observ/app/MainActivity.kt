@@ -2,12 +2,14 @@ package ing.observ.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -62,7 +65,28 @@ class MainActivity : ComponentActivity() {
         // Let maps keep more of the tiles they have shown, so places already
         // looked at still draw offline.
         OfflineManager.getInstance(this).setMaximumAmbientCacheSize(256L shl 20, null)
-        enableEdgeToEdge()
+        WindowCompat.enableEdgeToEdge(window)
+        // Unlike ComponentActivity.enableEdgeToEdge, which this replaces, it
+        // doesn't set the bars' icons to suit a light or dark screen, and it
+        // drops the scrim behind three-button navigation, so both are set here.
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = true
+        } else {
+            // Android 9 can't enforce the bar's contrast, so draw the scrim
+            // ComponentActivity.enableEdgeToEdge drew there.
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = if (dark) {
+                Color.argb(0x80, 0x1b, 0x1b, 0x1b)
+            } else {
+                Color.argb(0xe6, 0xff, 0xff, 0xff)
+            }
+        }
         // Before the core starts, which the first activity of a process does.
         LaunchArguments.read(intent)
         val core = (application as ObservingApp).core
