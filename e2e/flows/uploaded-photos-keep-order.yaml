@@ -1,0 +1,16 @@
+# Photos the server already has can't be moved, since an edit can't change
+# their order. A long press on one, which would lift a photo added on the
+# device, says so instead.
+appId: ing.observ.app
+name: A long press on an uploaded photo says it can't be moved
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "eventDate": "2026-11-10", "photos": 2}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- tapOn: Edit
+- longPressOn: Photo 1 of 2
+- assertVisible: Photos already uploaded can't be moved yet.

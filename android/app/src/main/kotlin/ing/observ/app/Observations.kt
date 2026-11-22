@@ -69,7 +69,11 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
@@ -83,6 +87,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -112,11 +117,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
@@ -505,7 +512,13 @@ fun DraftScreen(
                         core.update(Event.MovePhoto(id, path, to.toUInt()))
                         photoStrip.requestScrollToItem(first, scrolled)
                     }
-                    val photoDrag = rememberPhotoDrag(draft.photos, ::movePhoto)
+                    // The draft's photos as they are now, which each move
+                    // changes before the strip recomposes.
+                    val photoDrag = rememberPhotoDrag(
+                        { core.view.drafts.firstOrNull { it.id == id }?.photos.orEmpty() },
+                        ::movePhoto,
+                    )
+                    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                     // The photos kept from the server, then those added here,
                     // as the strip shows them.
                     val photoUrls = draft.retainedImages.map { it.url } +
@@ -520,17 +533,32 @@ fun DraftScreen(
                             draft.retainedImages,
                             key = { _, image -> image.cid },
                         ) { index, image ->
-                            RemovablePhoto(
-                                image.url,
-                                description(index),
-                                onView = { viewingPhoto = index },
+                            // A long press, which picks up a photo added here
+                            // to move it, says why this one stays put: an edit
+                            // can't change the order of the server's photos.
+                            TooltipBox(
+                                positionProvider = TooltipDefaults
+                                    .rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                                tooltip = { PlainTooltip { Text(UPLOADED_PHOTOS_STAY) } },
+                                // Until the next tap, long enough to read.
+                                state = rememberTooltipState(isPersistent = true),
                             ) {
-                                core.update(Event.RemoveRetainedImage(id, image.cid))
+                                RemovablePhoto(
+                                    image.url,
+                                    description(index),
+                                    onView = { viewingPhoto = index },
+                                ) {
+                                    core.update(Event.RemoveRetainedImage(id, image.cid))
+                                }
                             }
                         }
                         itemsIndexed(draft.photos, key = { _, path -> path }) { offset, path ->
                             val index = draft.retainedImages.size + offset
                             fun move(to: Int) = movePhoto(path, to)
+                            // The strip runs right to left in a language
+                            // that does, so left is later there.
+                            val left = if (rtl) offset + 1 else offset - 1
+                            val right = if (rtl) offset - 1 else offset + 1
                             RemovablePhoto(
                                 core.photos.file(path),
                                 description(index),
@@ -545,13 +573,13 @@ fun DraftScreen(
                                 // only these move, and only among themselves.
                                 actions = listOfNotNull(
                                     CustomAccessibilityAction("Move left") {
-                                        move(offset - 1)
+                                        move(left)
                                         true
-                                    }.takeIf { offset > 0 && !uploading },
+                                    }.takeIf { left in draft.photos.indices && !uploading },
                                     CustomAccessibilityAction("Move right") {
-                                        move(offset + 1)
+                                        move(right)
                                         true
-                                    }.takeIf { offset < draft.photos.lastIndex && !uploading },
+                                    }.takeIf { right in draft.photos.indices && !uploading },
                                 ),
                             ) {
                                 if (photoDrag.dragged == null) {
@@ -987,6 +1015,8 @@ private fun DeletionScreen(core: Core, navigation: NavHostController, draft: Dra
     }
 }
 
+private const val UPLOADED_PHOTOS_STAY = "Photos already uploaded can't be moved yet."
+
 /** A photo in the editor, opening full screen when tapped, with its remove button. */
 @Composable
 private fun RemovablePhoto(
@@ -1235,10 +1265,14 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
 /** The editor photo a long press picked up, as it's dragged to a new place. */
 @Stable
 private class PhotoDrag(
+    /**
+     * How far the next photo's place is along the screen: a photo's width
+     * and the gap after it, negative where the strip runs right to left.
+     */
     private val step: Float,
     private val scope: CoroutineScope,
     private val haptics: HapticFeedback,
-    private val photos: State<List<String>>,
+    private val photos: State<() -> List<String>>,
     private val onMove: State<(String, Int) -> Unit>,
 ) {
     /** The photo picked up, until it has settled into its place. */
@@ -1264,16 +1298,21 @@ private class PhotoDrag(
         // Not once another finger has picked up another photo.
         if (dragged != path) return
         offset += by
-        val photos = photos.value
-        val from = photos.indexOf(path)
+        val order = photos.value()
+        val from = order.indexOf(path)
         if (from < 0) return
+        // How many of its places it has gone toward the end of the strip.
+        val places = offset / step
         val to = when {
-            offset > step / 2 && from < photos.lastIndex -> from + 1
-            offset < -step / 2 && from > 0 -> from - 1
+            places > 0.5f && from < order.lastIndex -> from + 1
+            places < -0.5f && from > 0 -> from - 1
             else -> return
         }
         onMove.value(path, to)
-        offset -= (to - from) * step
+        // Where it went, which is nowhere if the draft started uploading.
+        val moved = photos.value().indexOf(path)
+        if (moved < 0 || moved == from) return
+        offset -= (moved - from) * step
     }
 
     /** Let go: the photo eases into the place it was moved to. */
@@ -1291,9 +1330,14 @@ private class PhotoDrag(
 
 /** A drag for reordering [photos], each step [onMove] of a photo to a new index. */
 @Composable
-private fun rememberPhotoDrag(photos: List<String>, onMove: (String, Int) -> Unit): PhotoDrag {
-    // A photo's width and the gap after it in the strip.
-    val step = with(LocalDensity.current) { (88.dp + 8.dp).toPx() }
+private fun rememberPhotoDrag(
+    photos: () -> List<String>,
+    onMove: (String, Int) -> Unit,
+): PhotoDrag {
+    // A photo's width and the gap after it in the strip, which runs right to
+    // left in a language that does.
+    val width = with(LocalDensity.current) { (88.dp + 8.dp).toPx() }
+    val step = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -width else width
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val currentPhotos = rememberUpdatedState(photos)

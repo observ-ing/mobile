@@ -187,6 +187,10 @@ struct DraftEditor: View {
     /// The photo being dragged to a new place in the strip, how far it is
     /// from its place there, and how far its moves have shifted that place.
     @State private var draggedPhoto: String?
+    /// The uploaded photo a long press asked to move, from the press until
+    /// what says it can't be is closed, and whether letting go has shown it.
+    @State private var stayingPhoto: String?
+    @State private var explainingStay = false
     @State private var dragOffset: CGFloat = 0
     @State private var dragShift: CGFloat = 0
     /// How many times a photo has been picked up, so a drop settling after a
@@ -447,8 +451,8 @@ struct DraftEditor: View {
         Thumbnail(url: URL(string: url), size: Self.photoSize)
             .contentShape(.rect)
             .onTapGesture {
-                // Not when lifting it for a drag ends.
-                guard draggedPhoto == nil else { return }
+                // Not when a long press, to lift it or say it can't be, ends.
+                guard draggedPhoto == nil, stayingPhoto == nil else { return }
                 viewPhoto(index)
             }
             // One element of its own, as a Button would be.
@@ -464,9 +468,10 @@ struct DraftEditor: View {
             }
             .overlay(alignment: .topTrailing) {
                 Button("Remove Photo", systemImage: "xmark") {
-                    // Not when a long press that lifted the photo ends on it,
-                    // which a button's action would run for too.
-                    guard draggedPhoto == nil else { return }
+                    // Not when a long press that lifted the photo, or asked
+                    // to, ends on it, which a button's action would run for
+                    // too.
+                    guard draggedPhoto == nil, stayingPhoto == nil else { return }
                     onRemove()
                 }
                 .labelStyle(.iconOnly)
@@ -548,6 +553,38 @@ struct DraftEditor: View {
                         ) { index, image in
                             removablePhoto(url: urls[index], index: index, of: urls.count) {
                                 core.update(.removeRetainedImage(id: id, cid: image.cid))
+                            }
+                            // A long press, which picks up a photo added here
+                            // to move it, says why this one stays put: an edit
+                            // can't change the order of the server's photos.
+                            .gesture(LongPressDrag(
+                                onStart: {
+                                    // From the press, as a lift is, so the tap
+                                    // and remove button that letting go also
+                                    // reaches leave it be.
+                                    stayingPhoto = image.cid
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                },
+                                onDrag: { _ in },
+                                // On letting go, which would otherwise close it
+                                // again as a touch outside it.
+                                onEnd: { explainingStay = true }
+                            ))
+                            .popover(isPresented: Binding(
+                                get: { explainingStay && stayingPhoto == image.cid },
+                                set: {
+                                    if !$0 {
+                                        stayingPhoto = nil
+                                        explainingStay = false
+                                    }
+                                }
+                            )) {
+                                Text("Photos already uploaded can't be moved yet.")
+                                    .font(.footnote)
+                                    .frame(maxWidth: 240)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding()
+                                    .presentationCompactAdaptation(.popover)
                             }
                         }
                         // The server keeps the photos it has first, so only
