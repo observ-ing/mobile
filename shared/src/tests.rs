@@ -1202,6 +1202,132 @@ fn removing_a_photo_deletes_only_a_photo_of_that_draft() {
     assert!(shell.view().drafts[0].photos.is_empty());
 }
 
+/// A located draft "d1" with photos d1.jpg, b.jpg, and c.jpg, in that order.
+fn draft_with_three_photos() -> Shell {
+    let mut shell = started(None, false);
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::AddPhotos {
+        id: "d1".into(),
+        photos: vec![photo("b.jpg"), photo("c.jpg")],
+    });
+    shell.answer_storage();
+    shell
+}
+
+#[test]
+fn moving_a_photo_puts_it_at_the_new_place_and_saves_the_draft() {
+    let mut shell = draft_with_three_photos();
+    shell.send(Event::MovePhoto {
+        id: "d1".into(),
+        path: "c.jpg".into(),
+        to: 0,
+    });
+    assert_eq!(
+        shell.view().drafts[0].photos,
+        vec!["c.jpg", "d1.jpg", "b.jpg"]
+    );
+    assert!(!shell.answer_storage().is_empty());
+    shell.send(Event::MovePhoto {
+        id: "d1".into(),
+        path: "c.jpg".into(),
+        to: 2,
+    });
+    assert_eq!(
+        shell.view().drafts[0].photos,
+        vec!["d1.jpg", "b.jpg", "c.jpg"]
+    );
+}
+
+#[test]
+fn moving_a_photo_past_the_end_puts_it_last() {
+    let mut shell = draft_with_three_photos();
+    shell.send(Event::MovePhoto {
+        id: "d1".into(),
+        path: "d1.jpg".into(),
+        to: 9,
+    });
+    assert_eq!(
+        shell.view().drafts[0].photos,
+        vec!["b.jpg", "c.jpg", "d1.jpg"]
+    );
+}
+
+#[test]
+fn moving_a_photo_the_draft_does_not_have_changes_nothing() {
+    let mut shell = draft_with_three_photos();
+    let before = shell.view().drafts[0].clone();
+    shell.send(Event::MovePhoto {
+        id: "d1".into(),
+        path: "other.jpg".into(),
+        to: 0,
+    });
+    assert_eq!(shell.view().drafts[0], before);
+    assert!(shell.answer_storage().is_empty());
+}
+
+#[test]
+fn moving_a_photo_to_where_it_is_leaves_a_queued_draft_queued() {
+    let mut shell = draft_with_three_photos();
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    shell.answer_storage();
+    let before = shell.view().drafts[0].clone();
+    assert_eq!(before.status, DraftStatus::Queued);
+    for (path, to) in [("b.jpg", 1), ("c.jpg", 9)] {
+        shell.send(Event::MovePhoto {
+            id: "d1".into(),
+            path: path.into(),
+            to,
+        });
+        assert_eq!(shell.view().drafts[0], before);
+        assert!(shell.answer_storage().is_empty());
+    }
+}
+
+#[test]
+fn a_photo_is_not_moved_while_its_draft_is_uploading() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::AddPhotos {
+        id: "d1".into(),
+        photos: vec![photo("b.jpg")],
+    });
+    shell.answer_storage();
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    assert!(shell.take_upload().is_some());
+    shell.send(Event::MovePhoto {
+        id: "d1".into(),
+        path: "b.jpg".into(),
+        to: 0,
+    });
+    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg", "b.jpg"]);
+}
+
+#[test]
+fn photos_are_uploaded_in_the_order_they_were_moved_to() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::AddPhotos {
+        id: "d1".into(),
+        photos: vec![photo("b.jpg")],
+    });
+    shell.answer_storage();
+    shell.send(Event::MovePhoto {
+        id: "d1".into(),
+        path: "b.jpg".into(),
+        to: 0,
+    });
+    shell.answer_storage();
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let upload = shell.take_upload().expect("an upload");
+    let FileOperation::Submit { photo_paths, .. } = &upload.operation else {
+        panic!("not an upload: {:?}", upload.operation);
+    };
+    assert_eq!(
+        photo_paths,
+        &vec!["b.jpg".to_string(), "d1.jpg".to_string()]
+    );
+}
+
 #[test]
 fn photos_added_to_a_draft_that_cannot_take_them_are_deleted() {
     let mut shell = signed_in();

@@ -109,6 +109,14 @@ pub enum Event {
         id: String,
         cid: String,
     },
+    /// Move one of the photos added on the device to place `to` among them,
+    /// or last if `to` is past the end. Photos kept from the server stay
+    /// first and in their order, which is all the server can keep.
+    MovePhoto {
+        id: String,
+        path: String,
+        to: u32,
+    },
     SetRemarks {
         id: String,
         remarks: String,
@@ -1021,6 +1029,24 @@ impl App for Observing {
             Event::RemoveRetainedImage { id, cid } => model.edit(&id, |draft| {
                 draft.retained_images.retain(|i| i.cid != cid);
             }),
+            Event::MovePhoto { id, path, to } => {
+                let Some((from, count)) = model.editable(&id).and_then(|d| {
+                    let from = d.photos.iter().position(|p| *p == path)?;
+                    Some((from, d.photos.len()))
+                }) else {
+                    return Command::done();
+                };
+                // Where it lands among the others, so a move to where it
+                // already is changes nothing, and leaves a queued draft queued.
+                let to = (to as usize).min(count - 1);
+                if to == from {
+                    return Command::done();
+                }
+                model.edit(&id, |draft| {
+                    let photo = draft.photos.remove(from);
+                    draft.photos.insert(to, photo);
+                })
+            }
             Event::SetRemarks { id, remarks } => model.edit(&id, |draft| draft.remarks = remarks),
             Event::SetEventDate { id, date } => model.edit(&id, |draft| draft.event_date = date),
             Event::SetLocation {

@@ -184,6 +184,14 @@ struct DraftEditor: View {
     @State private var showPicker = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var viewingPhotos = false
+    /// The photo being dragged to a new place in the strip, how far it is
+    /// from its place there, and how far its moves have shifted that place.
+    @State private var draggedPhoto: String?
+    @State private var dragOffset: CGFloat = 0
+    @State private var dragShift: CGFloat = 0
+    /// How many times a photo has been picked up, so a drop settling after a
+    /// new pick-up leaves that one be.
+    @State private var lifts = 0
     /// The photo open full screen, by its place among all the draft's photos.
     @State private var photo = 0
     @State private var confirmDiscard = false
@@ -423,43 +431,149 @@ struct DraftEditor: View {
         draft.retainedImages.map(\.url) + draft.photos.map { core.photos.url($0).absoluteString }
     }
 
-    /// A photo in the strip, opening full screen when tapped.
-    private func photoButton(url: String, index: Int, of count: Int) -> some View {
-        Button {
-            photo = index
-            viewingPhotos = true
-        } label: {
-            Thumbnail(url: URL(string: url), size: 88)
+    private func movePhoto(_ path: String, to: Int) {
+        withAnimation { core.update(.movePhoto(id: id, path: path, to: UInt32(to))) }
+    }
+
+    /// A photo in the strip, opening full screen when tapped, with its
+    /// remove button, and for VoiceOver, the moves there's room for.
+    private func removablePhoto(
+        url: String, index: Int, of count: Int,
+        moveLeft: (() -> Void)? = nil, moveRight: (() -> Void)? = nil,
+        onRemove: @escaping () -> Void
+    ) -> some View {
+        // A tap rather than a Button, whose action would also run at the
+        // end of a long press that drags the photo.
+        Thumbnail(url: URL(string: url), size: Self.photoSize)
+            .contentShape(.rect)
+            .onTapGesture {
+                // Not when lifting it for a drag ends.
+                guard draggedPhoto == nil else { return }
+                viewPhoto(index)
+            }
+            // One element of its own, as a Button would be.
+            .accessibilityElement()
+            .accessibilityLabel("Photo \(index + 1) of \(count)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { viewPhoto(index) }
+            // On the photo rather than around it, which would give them to
+            // the remove button too.
+            .accessibilityActions {
+                if let moveLeft { Button("Move Left", action: moveLeft) }
+                if let moveRight { Button("Move Right", action: moveRight) }
+            }
+            .overlay(alignment: .topTrailing) {
+                Button("Remove Photo", systemImage: "xmark") {
+                    // Not when a long press that lifted the photo ends on it,
+                    // which a button's action would run for too.
+                    guard draggedPhoto == nil else { return }
+                    onRemove()
+                }
+                .labelStyle(.iconOnly)
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .padding(5)
+                .background(.black.opacity(0.6), in: .circle)
+                // A full-size target, nudged toward the corner so a tap on
+                // the photo's middle opens it instead.
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+                .offset(x: 8, y: -8)
+                .buttonStyle(.plain)
+            }
+    }
+
+    /// Open the photo at `index` full screen.
+    private func viewPhoto(_ index: Int) {
+        photo = index
+        viewingPhotos = true
+    }
+
+    private static let photoSize: CGFloat = 88
+    private static let photoSpacing: CGFloat = 8
+
+    /// Picked up by a long press, the photo at `path` lifts, to follow the
+    /// finger along the strip.
+    private func liftPhoto(_ path: String) {
+        draggedPhoto = path
+        dragShift = 0
+        dragOffset = 0
+        lifts += 1
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// The lifted photo at `path` follows the finger along the strip; the
+    /// others slide aside to show where it lands. `translation` is how far
+    /// the finger has gone since the press.
+    private func dragPhoto(_ path: String, by translation: CGFloat) {
+        // Not once another finger has picked up another photo.
+        guard draggedPhoto == path else { return }
+        dragOffset = translation - dragShift
+        // Once over the middle of the next photo, move there. The draft as it
+        // is now, since each move changes it mid-drag.
+        let photos = draft?.photos ?? []
+        let step = Self.photoSize + Self.photoSpacing
+        guard let from = photos.firstIndex(of: path) else { return }
+        let to = dragOffset > step / 2 && from < photos.count - 1 ? from + 1
+            : dragOffset < -step / 2 && from > 0 ? from - 1
+            : from
+        guard to != from else { return }
+        movePhoto(path, to: to)
+        // Where it went, which is nowhere if the draft started uploading.
+        guard let moved = draft?.photos.firstIndex(of: path), moved != from else { return }
+        dragShift += CGFloat(moved - from) * step
+        dragOffset = translation - dragShift
+    }
+
+    /// Let go: the photo eases into the place it was moved to.
+    private func dropPhoto(_ path: String) {
+        guard draggedPhoto == path else { return }
+        let lift = lifts
+        withAnimation(.spring(duration: 0.25)) {
+            dragOffset = 0
+        } completion: {
+            // Unless a photo was picked up again while it settled.
+            if lifts == lift { draggedPhoto = nil }
         }
-        // Plain, or a tap anywhere in the row would trigger every button in it.
-        .buttonStyle(.plain)
-        .accessibilityLabel("Photo \(index + 1) of \(count)")
     }
 
     private func fields(_ draft: DraftView) -> some View {
         Form {
             Section {
                 ScrollView(.horizontal) {
-                    HStack {
+                    HStack(spacing: Self.photoSpacing) {
                         let urls = photoURLs(draft)
                         ForEach(
                             Array(draft.retainedImages.enumerated()), id: \.element.cid
                         ) { index, image in
-                            photoButton(url: urls[index], index: index, of: urls.count)
-                                .contextMenu {
-                                    Button("Remove", systemImage: "trash", role: .destructive) {
-                                        core.update(.removeRetainedImage(id: id, cid: image.cid))
-                                    }
-                                }
+                            removablePhoto(url: urls[index], index: index, of: urls.count) {
+                                core.update(.removeRetainedImage(id: id, cid: image.cid))
+                            }
                         }
+                        // The server keeps the photos it has first, so only
+                        // these move, and only among themselves.
                         ForEach(Array(draft.photos.enumerated()), id: \.element) { offset, path in
                             let index = draft.retainedImages.count + offset
-                            photoButton(url: urls[index], index: index, of: urls.count)
-                                .contextMenu {
-                                    Button("Remove", systemImage: "trash", role: .destructive) {
-                                        core.update(.removePhoto(id: id, path: path))
-                                    }
-                                }
+                            let dragged = draggedPhoto == path
+                            removablePhoto(
+                                url: urls[index], index: index, of: urls.count,
+                                moveLeft: offset > 0
+                                    ? { movePhoto(path, to: offset - 1) } : nil,
+                                moveRight: offset < draft.photos.count - 1
+                                    ? { movePhoto(path, to: offset + 1) } : nil
+                            ) {
+                                core.update(.removePhoto(id: id, path: path))
+                            }
+                            .scaleEffect(dragged ? 1.08 : 1)
+                            .shadow(radius: dragged ? 8 : 0)
+                            .offset(x: dragged ? dragOffset : 0)
+                            .zIndex(dragged ? 1 : 0)
+                            .animation(.easeOut(duration: 0.15), value: dragged)
+                            .gesture(LongPressDrag(
+                                onStart: { liftPhoto(path) },
+                                onDrag: { dragPhoto(path, by: $0) },
+                                onEnd: { dropPhoto(path) }
+                            ))
                         }
                         Menu {
                             if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -470,12 +584,15 @@ struct DraftEditor: View {
                             }
                         } label: {
                             Image(systemName: "plus")
-                                .frame(width: 88, height: 88)
+                                .frame(width: Self.photoSize, height: Self.photoSize)
                                 .background(Color(.secondarySystemFill), in: .rect(cornerRadius: 8))
                         }
                     }
+                    // Room for the remove buttons, which reach past the photos.
+                    .padding(.vertical, 8)
                 }
                 .scrollIndicators(.hidden)
+                .scrollDisabled(draggedPhoto != nil)
             }
             Section {
                 NavigationLink {
@@ -737,6 +854,45 @@ extension View {
             .buttonBorderShape(.capsule)
             .controlSize(.large)
             .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+        }
+    }
+}
+
+/// A long press that then follows the finger, reporting when it's
+/// recognized, how far it has gone sideways, and when it lifts. UIKit's,
+/// since SwiftUI's long press stops a scroll view around it from scrolling.
+private struct LongPressDrag: UIGestureRecognizerRepresentable {
+    let onStart: () -> Void
+    let onDrag: (CGFloat) -> Void
+    let onEnd: () -> Void
+
+    final class Coordinator {
+        var start: CGFloat = 0
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = 0.4
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(
+        _ recognizer: UILongPressGestureRecognizer, context: Context
+    ) {
+        // In the window's space, since the photo moves with the drag.
+        let x = recognizer.location(in: nil).x
+        switch recognizer.state {
+        case .began:
+            context.coordinator.start = x
+            onStart()
+        case .changed:
+            onDrag(x - context.coordinator.start)
+        case .ended, .cancelled, .failed:
+            onEnd()
+        default:
+            break
         }
     }
 }

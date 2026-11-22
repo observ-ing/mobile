@@ -4,8 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +22,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,10 +86,14 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,15 +101,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import androidx.navigation.NavHostController
 import androidx.photopicker.activity.PickMultipleVisualMedia
@@ -120,7 +137,9 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.annotations.Polygon
@@ -476,12 +495,24 @@ fun DraftScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SectionCard {
+                    val photoStrip = rememberLazyListState()
+                    fun movePhoto(path: String, to: Int) {
+                        // A list keeps its first item in view, even as it moves
+                        // away, so the strip would scroll after a photo moved
+                        // from or to the start.
+                        val first = photoStrip.firstVisibleItemIndex
+                        val scrolled = photoStrip.firstVisibleItemScrollOffset
+                        core.update(Event.MovePhoto(id, path, to.toUInt()))
+                        photoStrip.requestScrollToItem(first, scrolled)
+                    }
+                    val photoDrag = rememberPhotoDrag(draft.photos, ::movePhoto)
                     // The photos kept from the server, then those added here,
                     // as the strip shows them.
                     val photoUrls = draft.retainedImages.map { it.url } +
                         draft.photos.map { Uri.fromFile(core.photos.file(it)).toString() }
                     fun description(index: Int) = "Photo ${index + 1} of ${photoUrls.size}"
                     LazyRow(
+                        state = photoStrip,
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -499,12 +530,33 @@ fun DraftScreen(
                         }
                         itemsIndexed(draft.photos, key = { _, path -> path }) { offset, path ->
                             val index = draft.retainedImages.size + offset
+                            fun move(to: Int) = movePhoto(path, to)
                             RemovablePhoto(
                                 core.photos.file(path),
                                 description(index),
-                                onView = { viewingPhoto = index },
+                                // Neither this nor removing it, for a long
+                                // press that picked it up and let go without
+                                // moving, which reaches the taps too.
+                                onView = { if (photoDrag.dragged == null) viewingPhoto = index },
+                                modifier = Modifier.reorderable(
+                                    this, path, photoDrag, enabled = !uploading,
+                                ),
+                                // The server keeps the photos it has first, so
+                                // only these move, and only among themselves.
+                                actions = listOfNotNull(
+                                    CustomAccessibilityAction("Move left") {
+                                        move(offset - 1)
+                                        true
+                                    }.takeIf { offset > 0 && !uploading },
+                                    CustomAccessibilityAction("Move right") {
+                                        move(offset + 1)
+                                        true
+                                    }.takeIf { offset < draft.photos.lastIndex && !uploading },
+                                ),
                             ) {
-                                core.update(Event.RemovePhoto(id, path))
+                                if (photoDrag.dragged == null) {
+                                    core.update(Event.RemovePhoto(id, path))
+                                }
                             }
                         }
                         item {
@@ -941,14 +993,19 @@ private fun RemovablePhoto(
     model: Any,
     description: String,
     onView: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: List<CustomAccessibilityAction> = emptyList(),
     onRemove: () -> Unit,
 ) {
-    Box {
+    Box(modifier) {
         Box(
             Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClickLabel = "View full screen", onClick = onView)
-                .semantics { contentDescription = description },
+                .semantics {
+                    contentDescription = description
+                    customActions = actions
+                },
         ) {
             Thumbnail(model, 88.dp)
         }
@@ -1173,4 +1230,118 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
             }
         }
     }
+}
+
+/** The editor photo a long press picked up, as it's dragged to a new place. */
+@Stable
+private class PhotoDrag(
+    private val step: Float,
+    private val scope: CoroutineScope,
+    private val haptics: HapticFeedback,
+    private val photos: State<List<String>>,
+    private val onMove: State<(String, Int) -> Unit>,
+) {
+    /** The photo picked up, until it has settled into its place. */
+    var dragged by mutableStateOf<String?>(null)
+        private set
+    /** How far it is from its place in the strip, in pixels. */
+    var offset by mutableFloatStateOf(0f)
+        private set
+    private var settling: Job? = null
+
+    fun start(path: String) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        settling?.cancel()
+        dragged = path
+        offset = 0f
+    }
+
+    /**
+     * Follow the finger, and once the photo is over the middle of the next
+     * one, move it there, so the others make room where it would land.
+     */
+    fun drag(path: String, by: Float) {
+        // Not once another finger has picked up another photo.
+        if (dragged != path) return
+        offset += by
+        val photos = photos.value
+        val from = photos.indexOf(path)
+        if (from < 0) return
+        val to = when {
+            offset > step / 2 && from < photos.lastIndex -> from + 1
+            offset < -step / 2 && from > 0 -> from - 1
+            else -> return
+        }
+        onMove.value(path, to)
+        offset -= (to - from) * step
+    }
+
+    /** Let go: the photo eases into the place it was moved to. */
+    fun end(path: String) {
+        // Every photo's gesture ends this way when it's cancelled, whether
+        // or not it picked its photo up.
+        if (dragged != path) return
+        settling?.cancel()
+        settling = scope.launch {
+            animate(offset, 0f) { value, _ -> offset = value }
+            dragged = null
+        }
+    }
+}
+
+/** A drag for reordering [photos], each step [onMove] of a photo to a new index. */
+@Composable
+private fun rememberPhotoDrag(photos: List<String>, onMove: (String, Int) -> Unit): PhotoDrag {
+    // A photo's width and the gap after it in the strip.
+    val step = with(LocalDensity.current) { (88.dp + 8.dp).toPx() }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val currentPhotos = rememberUpdatedState(photos)
+    val currentOnMove = rememberUpdatedState(onMove)
+    return remember(step, scope, haptics) {
+        PhotoDrag(step, scope, haptics, currentPhotos, currentOnMove)
+    }
+}
+
+/**
+ * Picked up by a long press, the photo at [path], an item of [item], lifts
+ * and follows the finger along the strip; the others slide aside to show
+ * where it lands.
+ */
+private fun Modifier.reorderable(
+    item: LazyItemScope,
+    path: String,
+    drag: PhotoDrag,
+    enabled: Boolean,
+): Modifier {
+    val lifted = drag.dragged == path
+    return this
+        .then(if (lifted) Modifier.zIndex(1f) else with(item) { Modifier.animateItem() })
+        // Outside the lift, whose scale would shrink how far the finger seems
+        // to move, leaving the photo behind it.
+        .pointerInput(path, enabled) {
+            if (!enabled) return@pointerInput
+            detectDragGesturesAfterLongPress(
+                onDragStart = { drag.start(path) },
+                onDrag = { change, amount ->
+                    change.consume()
+                    drag.drag(path, amount.x)
+                },
+                onDragEnd = { drag.end(path) },
+                onDragCancel = { drag.end(path) },
+            )
+        }
+        .then(
+            if (lifted) {
+                Modifier.graphicsLayer {
+                    translationX = drag.offset
+                    scaleX = 1.08f
+                    scaleY = 1.08f
+                    shadowElevation = 8.dp.toPx()
+                    shape = RoundedCornerShape(8.dp)
+                }
+            } else {
+                Modifier
+            },
+        )
 }
