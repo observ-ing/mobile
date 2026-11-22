@@ -287,7 +287,6 @@ fun OccurrenceItem(occurrence: OccurrenceView, modifier: Modifier = Modifier) {
     ListItem(
         modifier = modifier,
         leadingContent = { Thumbnail(occurrence.thumbUrl) },
-        headlineContent = { Text(occurrence.title) },
         supportingContent = {
             Column {
                 occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
@@ -300,5 +299,5 @@ fun OccurrenceItem(occurrence: OccurrenceView, modifier: Modifier = Modifier) {
                 )
             }
         },
-    )
+    ) { Text(occurrence.title) }
 }

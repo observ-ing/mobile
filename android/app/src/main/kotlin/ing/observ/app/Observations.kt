@@ -111,6 +111,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -326,14 +327,14 @@ private fun DraftItem(
     ListItem(
         modifier = modifier,
         colors = colors,
+        // Square, since the rows' color differs from the drafts sheet's:
+        // rounded corners would leave notches of the sheet where rows meet.
+        shapes = ListItemDefaults.shapes(shape = RectangleShape),
         leadingContent = {
             Thumbnail(
                 draft.photos.firstOrNull()?.let(core.photos::file)
                     ?: draft.retainedImages.firstOrNull()?.url,
             )
-        },
-        headlineContent = {
-            Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
         },
         supportingContent = {
             Column {
@@ -365,7 +366,9 @@ private fun DraftItem(
                 }
             }
         },
-    )
+    ) {
+        Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
+    }
 }
 
 private class LastSeen<T>(var value: T)
@@ -640,27 +643,25 @@ fun DraftScreen(
                     ListItem(
                         leadingContent = { Icon(Icons.Outlined.Spa, null) },
                         overlineContent = { Text("Species") },
-                        headlineContent = {
-                            Text(
-                                draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown",
-                            )
-                        },
-                        supportingContent = {
-                            draft.taxon?.takeIf { it.commonName != null }
-                                ?.let { Text(it.scientificName) }
-                        },
+                        // None rather than an empty one, which the row would
+                        // make room for.
+                        supportingContent = draft.taxon?.takeIf { it.commonName != null }
+                            ?.let { taxon -> { Text(taxon.scientificName) } },
                         colors = rowColors,
                         modifier = Modifier.clickable(!uploading) {
                             navigation.navigate("draft/$id/taxon")
                         },
-                    )
+                    ) {
+                        Text(
+                            draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown",
+                        )
+                    }
                     ListItem(
                         leadingContent = { Icon(Icons.Filled.Event, null) },
                         overlineContent = { Text("Observed") },
-                        headlineContent = { Text(Dates.display(draft.eventDate) ?: "Not set") },
                         colors = rowColors,
                         modifier = Modifier.clickable(!uploading) { pickDate = true },
-                    )
+                    ) { Text(Dates.display(draft.eventDate) ?: "Not set") }
                 }
                 val latitude = draft.latitude
                 val longitude = draft.longitude
@@ -668,32 +669,31 @@ fun DraftScreen(
                     ListItem(
                         leadingContent = { Icon(Icons.Filled.Place, null) },
                         overlineContent = { Text("Location") },
-                        headlineContent = {
-                            Text(
-                                if (latitude != null && longitude != null) {
-                                    "%.5f, %.5f".format(latitude, longitude)
-                                } else {
-                                    "None"
-                                },
-                            )
-                        },
-                        supportingContent = {
-                            draft.uncertaintyMeters?.let { Text(Accuracy.display(it)) }
-                            if (!draft.canSubmit) {
-                                Text(
-                                    "Needed before this can be uploaded.",
-                                    color = if (locationWanted) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        Color.Unspecified
-                                    },
-                                )
+                        // None rather than an empty one, which the row would
+                        // make room for.
+                        supportingContent = if (
+                            draft.uncertaintyMeters == null && draft.canSubmit
+                        ) {
+                            null
+                        } else {
+                            {
+                                draft.uncertaintyMeters?.let { Text(Accuracy.display(it)) }
+                                if (!draft.canSubmit) {
+                                    Text(
+                                        "Needed before this can be uploaded.",
+                                        color = if (locationWanted) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            Color.Unspecified
+                                        },
+                                    )
+                                }
                             }
                         },
                         trailingContent = {
                             IconButton(
                                 onClick = { core.update(Event.UseDeviceLocation(id)) },
-                                enabled = !draft.locating,
+                                enabled = !draft.locating && !uploading,
                             ) {
                                 if (draft.locating) {
                                     CircularProgressIndicator(
@@ -711,7 +711,15 @@ fun DraftScreen(
                         modifier = Modifier.clickable(!uploading) {
                             navigation.navigate("draft/$id/location")
                         },
-                    )
+                    ) {
+                        Text(
+                            if (latitude != null && longitude != null) {
+                                "%.5f, %.5f".format(latitude, longitude)
+                            } else {
+                                "None"
+                            },
+                        )
+                    }
                 }
                 SectionCard {
                     // The card is the field's boundary, so the field draws no
@@ -1107,7 +1115,6 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
             items(core.view.taxonResults, key = { it.toString() }) { taxon ->
                 ListItem(
                     leadingContent = { TaxonThumbnail(taxon) },
-                    headlineContent = { Text(taxon.commonName ?: taxon.scientificName) },
                     supportingContent = {
                         Text(
                             if (taxon.commonName == null) taxon.rank
@@ -1118,17 +1125,16 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
                         core.update(Event.SetTaxon(draftId, taxon))
                         navigation.popBackStack()
                     },
-                )
+                ) { Text(taxon.commonName ?: taxon.scientificName) }
             }
             item {
                 ListItem(
-                    headlineContent = { Text("Unknown") },
                     supportingContent = { Text("Leave the species for later") },
                     modifier = Modifier.clickable {
                         core.update(Event.SetTaxon(draftId, null))
                         navigation.popBackStack()
                     },
-                )
+                ) { Text("Unknown") }
             }
         }
     }

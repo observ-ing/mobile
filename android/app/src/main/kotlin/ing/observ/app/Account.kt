@@ -27,6 +27,8 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
@@ -44,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -99,6 +102,9 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        // Square, since the rows' color differs from the sheet's: rounded
+        // corners would leave notches of the sheet where rows meet.
+        val rowShapes = ListItemDefaults.shapes(shape = RectangleShape)
         Column(Modifier.padding(bottom = 24.dp)) {
             Text(
                 "Account",
@@ -109,9 +115,9 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
                 val user = view.user
                 ListItem(
                     overlineContent = { Text("Signed in as") },
-                    headlineContent = { Text(user?.displayName ?: user?.handle ?: "…") },
                     supportingContent = { user?.let { Text("@${it.handle}") } },
-                )
+                    shapes = rowShapes,
+                ) { Text(user?.displayName ?: user?.handle ?: "…") }
                 OutlinedButton(
                     onClick = {
                         forgetSessionCookie()
@@ -162,23 +168,23 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
             )
-            GridSizeSetting(view.gridSize) { core.update(Event.SetGridSize(it)) }
+            GridSizeSetting(view.gridSize, rowShapes) { core.update(Event.SetGridSize(it)) }
             ListItem(
                 overlineContent = { Text("Connection") },
-                headlineContent = { Text(if (view.online) "Online" else "Offline") },
-            )
+                shapes = rowShapes,
+            ) { Text(if (view.online) "Online" else "Offline") }
             ListItem(
                 overlineContent = { Text("Not yet uploaded") },
-                headlineContent = { Text("${view.drafts.size}") },
-            )
+                shapes = rowShapes,
+            ) { Text("${view.drafts.size}") }
             val links = LocalUriHandler.current
             ListItem(
-                headlineContent = { Text("Report a bug or idea") },
                 supportingContent = { Text("Opens a new issue on GitHub.") },
                 leadingContent = { Icon(Icons.Outlined.BugReport, null) },
                 trailingContent = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                shapes = rowShapes,
                 modifier = Modifier.clickable { links.openUri(NEW_ISSUE_URL) },
-            )
+            ) { Text("Report a bug or idea") }
         }
     }
     authorizeUrl?.let { url ->
@@ -203,7 +209,11 @@ private const val NEW_ISSUE_URL = "https://github.com/observ-ing/mobile/issues/n
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun GridSizeSetting(size: GridSize, onSelect: (GridSize) -> Unit) {
+private fun GridSizeSetting(
+    size: GridSize,
+    shapes: ListItemShapes,
+    onSelect: (GridSize) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     val choices = listOf(
         GridSize.AUTOMATIC,
@@ -225,9 +235,9 @@ private fun GridSizeSetting(size: GridSize, onSelect: (GridSize) -> Unit) {
                 stateDescription = current
             },
             leadingContent = { Icon(Icons.Outlined.GridView, null) },
-            headlineContent = { Text("Grid size") },
             supportingContent = { Text("$current. You can also pinch the grid.") },
-        )
+            shapes = shapes,
+        ) { Text("Grid size") }
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
             DropdownMenuPopup(expanded, onDismissRequest = { expanded = false }) {
                 DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {

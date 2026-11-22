@@ -561,9 +561,8 @@ fun ExploreNotices(core: Core) {
         if (status != null) {
             ListItem(
                 leadingContent = { Icon(Icons.Outlined.CloudOff, null) },
-                headlineContent = { Text(status, style = MaterialTheme.typography.bodyMedium) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            )
+            ) { Text(status, style = MaterialTheme.typography.bodyMedium) }
         }
         if (view.area != null) {
             AssistChip(
@@ -735,10 +734,9 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
             for (result in core.view.taxonResults.filter { it.scientificName != taxon }.take(5)) {
                 ListItem(
                     leadingContent = { TaxonThumbnail(result) },
-                    headlineContent = { Text(result.commonName ?: result.scientificName) },
                     supportingContent = { Text("${result.scientificName} · ${result.rank}") },
                     modifier = Modifier.clickable { taxon = result.scientificName },
-                )
+                ) { Text(result.commonName ?: result.scientificName) }
             }
             OutlinedButton(onClick = { pickDates = true }, Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.DateRange, null)
