@@ -834,7 +834,7 @@
           "occurrences"
         ],
         "summary": "Update an occurrence.",
-        "description": "Applies the edit on top of the record on the caller's PDS. The request is\nthe full new state of the fields it carries: omitted optional fields are\ncleared, and existing media is kept only if its blob CID is listed in\n`retainedBlobCids`. Fields the request has no counterpart for, such as\nDarwin Core terms the form doesn't expose or fields another app wrote, are\nkept as they were, and so is the record's original `createdAt`.",
+        "description": "Applies the edit on top of the record on the caller's PDS. The request is\nthe full new state of the fields it carries: omitted optional fields are\ncleared, and existing media is kept only if its blob CID is listed in\n`photoOrder` (or in `retainedBlobCids` when no `photoOrder` is sent), or if\nobserv.ing couldn't find its photo to show in the first place. Fields the\nrequest has no counterpart for, such as\nDarwin Core terms the form doesn't expose or fields another app wrote, are\nkept as they were, and so is the record's original `createdAt`.",
         "operationId": "update_occurrence",
         "requestBody": {
           "content": {
@@ -2264,7 +2264,7 @@
           "media"
         ],
         "summary": "Get an image thumbnail.",
-        "description": "Currently returns the full blob, matching the previous service.",
+        "description": "A JPEG of the blob at most 600 px on its long edge, turned upright by the\noriginal's EXIF orientation. Generated on first request and cached.\nBlobs that can't be decoded as JPEG, PNG or WebP (HEIC, GIF, ...) come\nback unchanged, with the content type the PDS reported. Responses are\nimmutable and safe to cache forever.",
         "operationId": "get_media_thumb",
         "parameters": [
           {
@@ -2288,9 +2288,9 @@
         ],
         "responses": {
           "200": {
-            "description": "The image bytes",
+            "description": "A JPEG thumbnail at most 600 px on its long edge; the original bytes and content type if the blob isn't a JPEG, PNG or WebP image",
             "content": {
-              "application/octet-stream": {}
+              "image/jpeg": {}
             }
           },
           "400": {
@@ -3595,6 +3595,17 @@
               "$ref": "#/components/schemas/SpeciesSuggestion"
             }
           },
+          "fallback": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RankFallback",
+                "description": "A broader answer for when no species is confident but its genus (or\nfamily, and so on) is. Absent when the top species is confident on its\nown, or when no rank is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "modelVersion": {
             "type": "string"
           },
@@ -4160,6 +4171,38 @@
           }
         }
       },
+      "PhotoOrderEntry": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "An existing photo to keep, by its blob CID.",
+            "required": [
+              "retained"
+            ],
+            "properties": {
+              "retained": {
+                "type": "string",
+                "description": "An existing photo to keep, by its blob CID."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The photo at this index in the request's `images`.",
+            "required": [
+              "new"
+            ],
+            "properties": {
+              "new": {
+                "type": "integer",
+                "description": "The photo at this index in the request's `images`.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "One photo in an edit's `photoOrder`."
+      },
       "Profile": {
         "type": "object",
         "required": [
@@ -4255,6 +4298,75 @@
           "COORDINATES_IMPRECISE",
           "NO_CONSENSUS_ID"
         ]
+      },
+      "RankFallback": {
+        "type": "object",
+        "description": "The most specific taxon above species the model is confident about, for\nphotos where it can't tell close relatives apart (e.g. \"Bumble bees,\n*Bombus*\"), enriched with the GBIF match like a suggestion.",
+        "required": [
+          "rank",
+          "scientificName",
+          "confidence"
+        ],
+        "properties": {
+          "rank": {
+            "type": "string",
+            "example": "genus"
+          },
+          "scientificName": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "Share of the model's probability that falls on species in this taxon,\nfrom 0 to 1. Not on the same scale as a suggestion's `confidence`."
+          },
+          "commonName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kingdom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phylum": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "family": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taxonMatch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxaResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "RecordCreatedResponse": {
         "type": "object",
@@ -4547,6 +4659,13 @@
                 "type": "null"
               }
             ]
+          },
+          "matchedSynonym": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In search results, the name of a synonym of this taxon that matched\nthe query better than the taxon's own names did, so the result can\nsay why it's there (e.g. \"Eriobotrya japonica\" for *Rhaphiolepis\nbibas*)."
           }
         }
       },
@@ -4943,7 +5062,17 @@
             "items": {
               "type": "string"
             },
-            "description": "Blob CIDs of existing media records to retain on the updated occurrence.\nMedia whose CID is not in this list is dropped from the record."
+            "description": "Blob CIDs of existing media records to retain on the updated occurrence.\nMedia whose CID is not in this list is dropped from the record. Ignored\nwhen `photoOrder` is sent."
+          },
+          "photoOrder": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PhotoOrderEntry"
+            },
+            "description": "The occurrence's photos after the edit, in order: each entry is an\nexisting photo to keep, by blob CID, or one of `images`, by index.\nWhen sent, existing photos it leaves out are removed, and every entry\nof `images` must appear in it exactly once. Without it, retained photos\nkeep their order and `images` follow them."
           },
           "license": {
             "type": [

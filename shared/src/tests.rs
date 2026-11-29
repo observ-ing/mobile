@@ -9,7 +9,9 @@ use crate::{
     DRAFTS_KEY, EXPLORE_CACHE_KEY, EXPLORE_MODE_KEY, Effect, Event, GRID_SIZE_KEY, Model,
     Observing, SENT_KEY, ViewModel, YOURS_KEY,
     capabilities::{DelayResult, FileOperation, FileResult, Fix, LocationResult},
-    model::{Bbox, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, TaxonPick},
+    model::{
+        Bbox, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, Photo, RemoteImage, TaxonPick,
+    },
 };
 
 /// Runs the app the way a shell would: collects the effects each update asks
@@ -221,6 +223,23 @@ fn photo(path: &str) -> NewPhoto {
     }
 }
 
+/// A photo on the device, at `path`.
+fn local(path: &str) -> Photo {
+    Photo::Local(path.into())
+}
+
+fn locals(paths: &[&str]) -> Vec<Photo> {
+    paths.iter().copied().map(local).collect()
+}
+
+/// The photo the server has on [`occurrence`]s, as a draft shows it.
+fn uploaded_photo() -> Photo {
+    Photo::Remote(RemoteImage {
+        cid: "bafyone".into(),
+        url: "https://observ.ing/media/blob/did:plc:me/bafyone".into(),
+    })
+}
+
 fn started(token: Option<&str>, online: bool) -> Shell {
     let mut shell = Shell::default();
     shell.send(Event::Started {
@@ -321,7 +340,7 @@ fn a_camera_draft_takes_the_device_location_and_current_time() {
     shell.settle();
 
     let draft = &shell.view().drafts[0];
-    assert_eq!(draft.photos, vec!["a.jpg"]);
+    assert_eq!(draft.photos, locals(&["a.jpg"]));
     assert_eq!(draft.latitude, Some(37.8));
     assert_eq!(draft.longitude, Some(-122.2));
     assert_eq!(draft.uncertainty_meters, Some(12));
@@ -387,7 +406,7 @@ fn drafts_are_saved_on_every_change_and_restored_at_launch() {
     relaunched.answer_read(DRAFTS_KEY, saved);
     let draft = &relaunched.view().drafts[0];
     assert_eq!(draft.remarks, "under the oak");
-    assert_eq!(draft.photos, vec!["d1.jpg"]);
+    assert_eq!(draft.photos, locals(&["d1.jpg"]));
 }
 
 #[test]
@@ -648,10 +667,7 @@ fn editing_an_occurrence_sends_back_the_fields_this_app_does_not_edit() {
     let draft = shell.view().drafts[0].clone();
     assert!(draft.is_edit);
     assert_eq!(draft.remarks, "on the ridge");
-    assert_eq!(
-        draft.retained_images[0].url,
-        "https://observ.ing/media/blob/did:plc:me/bafyone"
-    );
+    assert_eq!(draft.photos, vec![uploaded_photo()]);
 
     shell.send(Event::SetRemarks {
         id: "e1".into(),
@@ -681,7 +697,7 @@ fn editing_an_occurrence_sends_back_the_fields_this_app_does_not_edit() {
             "organismQuantity": "3",
             "organismQuantityType": "individuals",
             "externalRecords": [{"uri": "https://www.inaturalist.org/observations/1"}],
-            "retainedBlobCids": ["bafyone"],
+            "photoOrder": [{"retained": "bafyone"}],
             "scientificName": "Quercus agrifolia",
             "taxonRank": "species",
             "kingdom": "Plantae",
@@ -1180,7 +1196,7 @@ fn a_photo_is_kept_when_its_draft_is_uploading() {
         id: "d1".into(),
         path: "d1.jpg".into(),
     });
-    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert_eq!(shell.view().drafts[0].photos, locals(&["d1.jpg"]));
     assert!(shell.deleted_files().is_empty());
 }
 
@@ -1219,22 +1235,22 @@ fn moving_a_photo_puts_it_at_the_new_place_and_saves_the_draft() {
     let mut shell = draft_with_three_photos();
     shell.send(Event::MovePhoto {
         id: "d1".into(),
-        path: "c.jpg".into(),
+        photo: local("c.jpg"),
         to: 0,
     });
     assert_eq!(
         shell.view().drafts[0].photos,
-        vec!["c.jpg", "d1.jpg", "b.jpg"]
+        locals(&["c.jpg", "d1.jpg", "b.jpg"])
     );
     assert!(!shell.answer_storage().is_empty());
     shell.send(Event::MovePhoto {
         id: "d1".into(),
-        path: "c.jpg".into(),
+        photo: local("c.jpg"),
         to: 2,
     });
     assert_eq!(
         shell.view().drafts[0].photos,
-        vec!["d1.jpg", "b.jpg", "c.jpg"]
+        locals(&["d1.jpg", "b.jpg", "c.jpg"])
     );
 }
 
@@ -1243,12 +1259,12 @@ fn moving_a_photo_past_the_end_puts_it_last() {
     let mut shell = draft_with_three_photos();
     shell.send(Event::MovePhoto {
         id: "d1".into(),
-        path: "d1.jpg".into(),
+        photo: local("d1.jpg"),
         to: 9,
     });
     assert_eq!(
         shell.view().drafts[0].photos,
-        vec!["b.jpg", "c.jpg", "d1.jpg"]
+        locals(&["b.jpg", "c.jpg", "d1.jpg"])
     );
 }
 
@@ -1258,7 +1274,7 @@ fn moving_a_photo_the_draft_does_not_have_changes_nothing() {
     let before = shell.view().drafts[0].clone();
     shell.send(Event::MovePhoto {
         id: "d1".into(),
-        path: "other.jpg".into(),
+        photo: local("other.jpg"),
         to: 0,
     });
     assert_eq!(shell.view().drafts[0], before);
@@ -1275,7 +1291,7 @@ fn moving_a_photo_to_where_it_is_leaves_a_queued_draft_queued() {
     for (path, to) in [("b.jpg", 1), ("c.jpg", 9)] {
         shell.send(Event::MovePhoto {
             id: "d1".into(),
-            path: path.into(),
+            photo: local(path),
             to,
         });
         assert_eq!(shell.view().drafts[0], before);
@@ -1296,10 +1312,10 @@ fn a_photo_is_not_moved_while_its_draft_is_uploading() {
     assert!(shell.take_upload().is_some());
     shell.send(Event::MovePhoto {
         id: "d1".into(),
-        path: "b.jpg".into(),
+        photo: local("b.jpg"),
         to: 0,
     });
-    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg", "b.jpg"]);
+    assert_eq!(shell.view().drafts[0].photos, locals(&["d1.jpg", "b.jpg"]));
 }
 
 #[test]
@@ -1313,7 +1329,7 @@ fn photos_are_uploaded_in_the_order_they_were_moved_to() {
     shell.answer_storage();
     shell.send(Event::MovePhoto {
         id: "d1".into(),
-        path: "b.jpg".into(),
+        photo: local("b.jpg"),
         to: 0,
     });
     shell.answer_storage();
@@ -1326,6 +1342,158 @@ fn photos_are_uploaded_in_the_order_they_were_moved_to() {
         photo_paths,
         &vec!["b.jpg".to_string(), "d1.jpg".to_string()]
     );
+}
+
+/// Editing the occurrence, whose one photo the server has, with new.jpg
+/// added after it.
+fn editing_with_a_new_photo() -> Shell {
+    let mut shell = editing_an_occurrence(true);
+    shell.send(Event::AddPhotos {
+        id: "e1".into(),
+        photos: vec![photo("new.jpg")],
+    });
+    shell.answer_storage();
+    shell
+}
+
+#[test]
+fn an_uploaded_photo_moves_among_the_new_ones() {
+    let mut shell = editing_with_a_new_photo();
+    shell.send(Event::MovePhoto {
+        id: "e1".into(),
+        photo: uploaded_photo(),
+        to: 1,
+    });
+    assert_eq!(
+        shell.view().drafts[0].photos,
+        vec![local("new.jpg"), uploaded_photo()]
+    );
+    assert!(!shell.answer_storage().is_empty());
+}
+
+#[test]
+fn an_edit_sends_the_order_of_its_photos() {
+    let mut shell = editing_with_a_new_photo();
+    shell.send(Event::MovePhoto {
+        id: "e1".into(),
+        photo: local("new.jpg"),
+        to: 0,
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let upload = shell.take_upload().unwrap();
+    let FileOperation::Submit {
+        json, photo_paths, ..
+    } = &upload.operation
+    else {
+        panic!("not an upload: {:?}", upload.operation);
+    };
+    // A new photo by its place among the photos sent.
+    assert_eq!(photo_paths, &vec!["new.jpg".to_string()]);
+    let body: Json = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        body["photoOrder"],
+        json!([{"new": 0}, {"retained": "bafyone"}])
+    );
+    // Which the order says too, and the server ignores alongside it.
+    assert_eq!(body.get("retainedBlobCids"), None);
+}
+
+#[test]
+fn an_edit_leaves_removed_photos_out_of_its_order() {
+    let mut shell = editing_with_a_new_photo();
+    shell.send(Event::RemoveRetainedImage {
+        id: "e1".into(),
+        cid: "bafyone".into(),
+    });
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let upload = shell.take_upload().unwrap();
+    let FileOperation::Submit { json, .. } = &upload.operation else {
+        panic!("not an upload: {:?}", upload.operation);
+    };
+    let body: Json = serde_json::from_str(json).unwrap();
+    assert_eq!(body["photoOrder"], json!([{"new": 0}]));
+}
+
+#[test]
+fn reordering_the_uploaded_photos_alone_is_a_change() {
+    let mut two = occurrence("at://me/occ/1", "Quercus agrifolia", None);
+    two["images"] = json!([
+        {"url": "/media/blob/did:plc:me/bafyone"},
+        {"url": "/media/blob/did:plc:me/bafytwo"},
+    ]);
+    let mut shell = editing(two, true);
+    assert!(!shell.view().drafts[0].has_changes);
+    let second = shell.view().drafts[0].photos[1].clone();
+    shell.send(Event::MovePhoto {
+        id: "e1".into(),
+        photo: second,
+        to: 0,
+    });
+    assert!(shell.view().drafts[0].has_changes);
+    shell.send(Event::SaveDraft { id: "e1".into() });
+    let shown = &shell.view().explore[0];
+    assert!(shown.has_unsent_changes);
+    assert_eq!(
+        shown.image_urls,
+        vec![
+            "https://observ.ing/media/blob/did:plc:me/bafytwo",
+            "https://observ.ing/media/blob/did:plc:me/bafyone",
+        ]
+    );
+}
+
+#[test]
+fn a_saved_edit_shows_its_photos_in_their_new_order() {
+    let mut shell = editing_with_a_new_photo();
+    shell.send(Event::MovePhoto {
+        id: "e1".into(),
+        photo: local("new.jpg"),
+        to: 0,
+    });
+    shell.send(Event::SaveDraft { id: "e1".into() });
+    let shown = &shell.view().explore[0];
+    assert_eq!(
+        shown.image_urls,
+        vec![
+            "file:///photos/new.jpg",
+            "https://observ.ing/media/blob/did:plc:me/bafyone",
+        ]
+    );
+    assert_eq!(shown.thumb_url.as_deref(), Some("file:///photos/new.jpg"));
+}
+
+#[test]
+fn drafts_stored_with_their_uploaded_photos_apart_keep_them_first() {
+    // As drafts were stored before an edit could reorder the server's
+    // photos.
+    let fields = json!({
+        "photos": ["new.jpg"],
+        "retained_images": [{"cid": "bafyone", "url": "/media/blob/did:plc:me/bafyone"}],
+        "latitude": 37.5,
+        "longitude": -122.25,
+        "remarks": "",
+        "status": "Queued",
+    });
+    let mut draft = fields.clone();
+    draft["id"] = json!("e1");
+    draft["remote_uri"] = json!("at://me/occ/1");
+    draft["saved"] = fields;
+    let mut shell = started(None, false);
+    shell.answer_read(DRAFTS_KEY, &json!([draft]));
+    let draft = &shell.view().drafts[0];
+    assert_eq!(
+        draft.photos,
+        vec![
+            Photo::Remote(RemoteImage {
+                cid: "bafyone".into(),
+                url: "https://observ.ing/media/blob/did:plc:me/bafyone".into(),
+            }),
+            local("new.jpg"),
+        ]
+    );
+    assert_eq!(draft.status, DraftStatus::Queued);
+    // Its save came through the same way.
+    assert!(!draft.has_unsaved_changes);
 }
 
 #[test]
@@ -1342,7 +1510,7 @@ fn photos_added_to_a_draft_that_cannot_take_them_are_deleted() {
         id: "gone".into(),
         photos: vec![photo("orphan.jpg")],
     });
-    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert_eq!(shell.view().drafts[0].photos, locals(&["d1.jpg"]));
     assert_eq!(shell.deleted_files(), vec!["late.jpg", "orphan.jpg"]);
 }
 
@@ -1558,7 +1726,7 @@ fn editing_an_occurrence_again_resumes_its_unsent_edit() {
     let drafts = shell.view().drafts;
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].id, "e2");
-    assert_eq!(drafts[0].photos, vec!["new.jpg"]);
+    assert_eq!(drafts[0].photos, vec![uploaded_photo(), local("new.jpg")]);
     assert!(shell.deleted_files().is_empty());
 }
 
@@ -1626,8 +1794,17 @@ const DELETE_URL: &str = "https://observ.ing/api/occurrences/at%3A%2F%2Fme%2Focc
 /// Signed in (or not yet online), with one of the user's occurrences in
 /// explore and in their own list, opened for editing as `e1`.
 fn editing_an_occurrence(online: bool) -> Shell {
+    editing(
+        occurrence("at://me/occ/1", "Quercus agrifolia", None),
+        online,
+    )
+}
+
+/// Editing `occurrence`, as draft "e1", once it is in Explore and the
+/// user's own list.
+fn editing(occurrence: Json, online: bool) -> Shell {
     let mut shell = signed_in();
-    let list = json!({"occurrences": [occurrence("at://me/occ/1", "Quercus agrifolia", None)]});
+    let list = json!({"occurrences": [occurrence]});
     shell.send(Event::RefreshExplore);
     shell.answer_json("/api/feeds/explore", list.clone());
     shell.send(Event::LoadMine);
@@ -1664,7 +1841,8 @@ fn deleting_an_occurrence_hides_it_and_sends_the_delete() {
     assert!(view.mine.is_empty());
     assert_eq!(view.deleted, vec!["at://me/occ/1"]);
     assert_eq!(deletion_status(&shell), DraftStatus::Uploading);
-    assert!(shell.view().drafts[0].photos.is_empty());
+    // The server's photo stays to show which occurrence it is.
+    assert_eq!(shell.view().drafts[0].photos, vec![uploaded_photo()]);
     assert_eq!(shell.deleted_files(), vec!["new.jpg"]);
     let Some(Effect::Http(request)) = shell
         .effects
@@ -1906,7 +2084,7 @@ fn a_photo_removed_after_a_save_is_kept_until_the_removal_is_saved() {
     });
     assert!(shell.deleted_files().is_empty());
     shell.send(Event::DiscardChanges { id: "d1".into() });
-    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert_eq!(shell.view().drafts[0].photos, locals(&["d1.jpg"]));
     assert!(shell.deleted_files().is_empty());
 
     shell.send(Event::RemovePhoto {
@@ -1927,7 +2105,7 @@ fn discarding_deletes_photos_added_since_the_save() {
         photos: vec![photo("new.jpg")],
     });
     shell.send(Event::DiscardChanges { id: "d1".into() });
-    assert_eq!(shell.view().drafts[0].photos, vec!["d1.jpg"]);
+    assert_eq!(shell.view().drafts[0].photos, locals(&["d1.jpg"]));
     assert_eq!(shell.deleted_files(), vec!["new.jpg"]);
 }
 

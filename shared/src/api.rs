@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::model::{Bbox, Draft, ExternalRecord, Filters, RemoteImage, TaxonPick, User};
+use crate::model::{Bbox, Draft, ExternalRecord, Filters, Photo, RemoteImage, TaxonPick, User};
 
 pub const DEFAULT_BASE_URL: &str = "https://observ.ing";
 pub const PAGE_SIZE: u32 = 30;
@@ -152,19 +152,21 @@ impl Occurrence {
         true
     }
 
+    /// Its photos, as a draft of it holds them.
+    pub fn photos(&self) -> impl Iterator<Item = Photo> {
+        self.images.iter().map(|i| {
+            Photo::Remote(RemoteImage {
+                cid: i.cid().to_string(),
+                url: i.url.clone(),
+            })
+        })
+    }
+
     pub fn to_draft(&self, id: String) -> Draft {
         Draft {
             id,
             remote_uri: Some(self.uri.clone()),
-            photos: vec![],
-            retained_images: self
-                .images
-                .iter()
-                .map(|i| RemoteImage {
-                    cid: i.cid().to_string(),
-                    url: i.url.clone(),
-                })
-                .collect(),
+            photos: self.photos().collect(),
             latitude: self.location.as_ref().map(|l| l.latitude),
             longitude: self.location.as_ref().map(|l| l.longitude),
             uncertainty_meters: self.location.as_ref().and_then(|l| l.uncertainty_meters),
@@ -191,8 +193,9 @@ impl Occurrence {
     }
 
     /// This occurrence as it will be once the server has indexed `draft`,
-    /// an edit of it saved as revision `cid`. Photos added in the edit are
-    /// left out, since the draft only has them as local files.
+    /// an edit of it saved as revision `cid`, with the photos it keeps in
+    /// the edit's order. Photos added in the edit are left out, since the
+    /// draft only has them as local files.
     pub fn with_edit(&self, draft: &Draft, cid: String) -> Self {
         let remarks = draft.remarks.trim();
         Self {
@@ -220,10 +223,13 @@ impl Occurrence {
                     uncertainty_meters: draft.uncertainty_meters,
                 }),
             occurrence_remarks: (!remarks.is_empty()).then(|| remarks.to_string()),
-            images: self
-                .images
+            images: draft
+                .photos
                 .iter()
-                .filter(|i| draft.retained_images.iter().any(|r| r.cid == i.cid()))
+                .filter_map(|photo| match photo {
+                    Photo::Remote(kept) => self.images.iter().find(|i| i.cid() == kept.cid),
+                    Photo::Local(_) => None,
+                })
                 .cloned()
                 .collect(),
             ..self.clone()
@@ -380,12 +386,19 @@ pub fn occurrence_body(draft: &Draft) -> Option<String> {
     );
     if draft.remote_uri.is_some() {
         put("externalRecords", Some(json!(pass.external_records)));
-        let cids: Vec<&str> = draft
-            .retained_images
+        // Every photo the edit keeps, in its order: the server's by blob
+        // CID, which leaves out those removed, and those from the device by
+        // their place among the photos sent, which are sent in their order.
+        let mut sent = 0..;
+        let order: Vec<Value> = draft
+            .photos
             .iter()
-            .map(|i| i.cid.as_str())
+            .map(|photo| match photo {
+                Photo::Remote(image) => json!({"retained": image.cid}),
+                Photo::Local(_) => json!({"new": sent.next()}),
+            })
             .collect();
-        put("retainedBlobCids", Some(json!(cids)));
+        put("photoOrder", Some(json!(order)));
     }
     Some(Value::Object(body).to_string())
 }

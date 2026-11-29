@@ -608,6 +608,19 @@ struct Write {
     taxon_id: Option<String>,
     /// On an update, the photos to keep; without it, all of them.
     retained_blob_cids: Option<Vec<String>>,
+    /// On an update, the photos in their new order, which also says which
+    /// to keep, in place of `retained_blob_cids`.
+    photo_order: Option<Vec<PhotoOrderEntry>>,
+}
+
+/// One photo in an update's `photoOrder`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PhotoOrderEntry {
+    /// One the occurrence has, by blob CID.
+    Retained(String),
+    /// One of the update's `images`, which the fake doesn't keep.
+    New(serde::de::IgnoredAny),
 }
 
 impl Write {
@@ -690,14 +703,22 @@ async fn update(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
     // Without a name the update adds no identification, so the ones the
     // occurrence has stand.
     let identification = write.identification().or(existing.identification.clone());
-    let images = match &write.retained_blob_cids {
-        Some(kept) => existing
+    let images = match (&write.photo_order, &write.retained_blob_cids) {
+        (Some(order), _) => order
+            .iter()
+            .filter_map(|entry| match entry {
+                PhotoOrderEntry::Retained(cid) => existing.images.iter().find(|i| *i == cid),
+                PhotoOrderEntry::New(_) => None,
+            })
+            .cloned()
+            .collect(),
+        (None, Some(kept)) => existing
             .images
             .iter()
             .filter(|cid| kept.contains(cid))
             .cloned()
             .collect(),
-        None => existing.images.clone(),
+        (None, None) => existing.images.clone(),
     };
     let occurrence = Occurrence {
         cid,
