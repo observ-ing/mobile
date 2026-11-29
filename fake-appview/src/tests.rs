@@ -300,6 +300,29 @@ async fn seeded_photos_are_served_and_an_edit_keeps_the_retained_ones() {
     assert_eq!(list.occurrences[0].images, vec![images[1].clone()]);
 }
 
+#[tokio::test]
+async fn an_edit_puts_the_photos_in_its_photo_order() {
+    let app = router(Seed::sample());
+    let seed = json!({"occurrences": [{"rkey": "photos", "photos": 3}]});
+    send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    let list: shared::api::OccurrenceList =
+        serde_json::from_value(get(&app, "/api/feeds/explore").await).unwrap();
+    let images = &list.occurrences[0].images;
+
+    let mut body = edit(&list.occurrences[0].uri, None);
+    // The order says which stay, whatever retainedBlobCids says.
+    body["retainedBlobCids"] = json!([images[0].cid()]);
+    body["photoOrder"] = json!([{"retained": images[2].cid()}, {"retained": images[0].cid()}]);
+    let (status, _) = send(&app, Method::PUT, "/api/occurrences", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: shared::api::OccurrenceList =
+        serde_json::from_value(get(&app, "/api/feeds/explore").await).unwrap();
+    assert_eq!(
+        list.occurrences[0].images,
+        vec![images[2].clone(), images[0].clone()]
+    );
+}
+
 fn delete_url(uri: &str) -> String {
     format!(
         "/api/occurrences/{}",

@@ -53,6 +53,42 @@ pub struct RemoteImage {
     pub url: String,
 }
 
+/// One of a draft's photos, which it holds in the order they will have.
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[repr(C)]
+pub enum Photo {
+    /// A photo the shell has saved, by its path in the shell's photo
+    /// directory, to be uploaded with the draft.
+    Local(String),
+    /// A photo the server already has, on the occurrence being edited.
+    Remote(RemoteImage),
+}
+
+impl Photo {
+    /// The path of a photo on the device.
+    pub fn path(&self) -> Option<&String> {
+        match self {
+            Self::Local(path) => Some(path),
+            Self::Remote(_) => None,
+        }
+    }
+
+    /// Whether this and `other` are the same photo: the same file, or the
+    /// same blob on the server, whatever URL it was given.
+    pub fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(a), Self::Local(b)) => a == b,
+            (Self::Remote(a), Self::Remote(b)) => a.cid == b.cid,
+            _ => false,
+        }
+    }
+}
+
+/// The paths of the photos on the device among `photos`, in their order.
+pub fn local_paths(photos: &[Photo]) -> impl Iterator<Item = &String> {
+    photos.iter().filter_map(Photo::path)
+}
+
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[repr(C)]
 pub enum DraftStatus {
@@ -71,8 +107,7 @@ pub enum DraftStatus {
 pub struct Draft {
     pub id: String,
     pub remote_uri: Option<String>,
-    pub photos: Vec<String>,
-    pub retained_images: Vec<RemoteImage>,
+    pub photos: Vec<Photo>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub uncertainty_meters: Option<i32>,
@@ -98,8 +133,7 @@ pub struct Draft {
 /// The fields of a draft that editing changes, as they were at a save.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Checkpoint {
-    pub photos: Vec<String>,
-    pub retained_images: Vec<RemoteImage>,
+    pub photos: Vec<Photo>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub uncertainty_meters: Option<i32>,
@@ -140,7 +174,6 @@ impl Draft {
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             photos: self.photos.clone(),
-            retained_images: self.retained_images.clone(),
             latitude: self.latitude,
             longitude: self.longitude,
             uncertainty_meters: self.uncertainty_meters,
@@ -165,14 +198,11 @@ impl Draft {
     /// Go back to the last save. Returns the photos only the discarded
     /// changes held, whose files can go.
     pub fn restore(&mut self, saved: Checkpoint) -> Vec<String> {
-        let added = self
-            .photos
-            .iter()
-            .filter(|p| !saved.photos.contains(p))
+        let added = local_paths(&self.photos)
+            .filter(|p| !local_paths(&saved.photos).any(|s| s == *p))
             .cloned()
             .collect();
         self.photos = saved.photos.clone();
-        self.retained_images = saved.retained_images.clone();
         self.latitude = saved.latitude;
         self.longitude = saved.longitude;
         self.uncertainty_meters = saved.uncertainty_meters;
@@ -200,23 +230,65 @@ impl Draft {
         removed
     }
 
-    /// Every photo the draft holds now or held at its last save, whose
-    /// files go when the draft does.
+    /// The paths of its photos on the device, in their order, which is how
+    /// they are uploaded.
+    pub fn local_photos(&self) -> Vec<String> {
+        local_paths(&self.photos).cloned().collect()
+    }
+
+    /// Every photo on the device the draft holds now or held at its last
+    /// save, whose files go when the draft does.
     pub fn all_photos(&self) -> Vec<String> {
-        let mut photos = self.photos.clone();
+        let mut photos = self.local_photos();
         photos.extend(self.photos_removed_since_save());
         photos
     }
 
-    /// Photos the last save held that the draft no longer does.
+    /// Photos on the device the last save held that the draft no longer
+    /// does.
     fn photos_removed_since_save(&self) -> Vec<String> {
         self.saved
             .iter()
-            .flat_map(|s| &s.photos)
-            .filter(|p| !self.photos.contains(p))
+            .flat_map(|s| local_paths(&s.photos))
+            .filter(|p| !local_paths(&self.photos).any(|q| q == *p))
             .cloned()
             .collect()
     }
+}
+
+/// The drafts stored as `bytes`, or `None` if they can't be read.
+pub fn stored_drafts(bytes: &[u8]) -> Option<Vec<Draft>> {
+    let mut drafts: Vec<serde_json::Value> = serde_json::from_slice(bytes).ok()?;
+    for draft in &mut drafts {
+        join_photos(draft);
+        if let Some(saved) = draft.get_mut("saved") {
+            join_photos(saved);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Array(drafts)).ok()
+}
+
+/// A draft, or its save, as stored before an edit could put the server's
+/// photos among the device's: its paths in `photos` and the server's photos
+/// in `retained_images`, which went first, become one list in that order.
+fn join_photos(stored: &mut serde_json::Value) {
+    let Some(fields) = stored.as_object_mut() else {
+        return;
+    };
+    let Some(remote) = fields.remove("retained_images") else {
+        return;
+    };
+    let local = fields.remove("photos").unwrap_or_default();
+    let tagged = |tag: &str, photos: serde_json::Value| match photos {
+        serde_json::Value::Array(photos) => photos
+            .into_iter()
+            .map(|photo| serde_json::json!({ tag: photo }))
+            .collect(),
+        _ => vec![],
+    };
+    let mut photos = tagged("Remote", remote);
+    photos.extend(tagged("Local", local));
+    fields.insert("photos".into(), photos.into());
 }
 
 /// Explore filters. Dates are `YYYY-MM-DD`.

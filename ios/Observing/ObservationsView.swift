@@ -116,14 +116,23 @@ extension PhotoStore {
     }
 }
 
+extension PhotoStore {
+    /// Where `photo` is: its file on the device, or its URL on the server.
+    func url(_ photo: Photo) -> URL? {
+        switch photo {
+        case let .local(path): url(path)
+        case let .remote(image): URL(string: image.url)
+        }
+    }
+}
+
 struct DraftRow: View {
     @Environment(Core.self) private var core
     let draft: DraftView
 
     var body: some View {
         HStack(spacing: 12) {
-            Thumbnail(url: draft.photos.first.map(core.photos.url)
-                ?? draft.retainedImages.first.flatMap { URL(string: $0.url) })
+            Thumbnail(url: draft.photos.first.flatMap(core.photos.url))
             VStack(alignment: .leading, spacing: 2) {
                 Text(draft.taxon?.commonName ?? draft.taxon?.scientificName ?? "Unknown")
                     .font(.headline)
@@ -186,11 +195,7 @@ struct DraftEditor: View {
     @State private var viewingPhotos = false
     /// The photo being dragged to a new place in the strip, how far it is
     /// from its place there, and how far its moves have shifted that place.
-    @State private var draggedPhoto: String?
-    /// The uploaded photo a long press asked to move, from the press until
-    /// what says it can't be is closed, and whether letting go has shown it.
-    @State private var stayingPhoto: String?
-    @State private var explainingStay = false
+    @State private var draggedPhoto: Photo?
     @State private var dragOffset: CGFloat = 0
     @State private var dragShift: CGFloat = 0
     /// How many times a photo has been picked up, so a drop settling after a
@@ -429,14 +434,18 @@ struct DraftEditor: View {
     private static let locationRow = "location"
     private static let notesRow = "notes"
 
-    /// The photos kept from the server, then those added here, as the strip
-    /// shows them.
+    /// The draft's photos, as the strip shows them.
     private func photoURLs(_ draft: DraftView) -> [String] {
-        draft.retainedImages.map(\.url) + draft.photos.map { core.photos.url($0).absoluteString }
+        draft.photos.map { photo in
+            switch photo {
+            case let .local(path): core.photos.url(path).absoluteString
+            case let .remote(image): image.url
+            }
+        }
     }
 
-    private func movePhoto(_ path: String, to: Int) {
-        withAnimation { core.update(.movePhoto(id: id, path: path, to: UInt32(to))) }
+    private func movePhoto(_ photo: Photo, to: Int) {
+        withAnimation { core.update(.movePhoto(id: id, photo: photo, to: UInt32(to))) }
     }
 
     /// A photo in the strip, opening full screen when tapped, with its
@@ -451,8 +460,8 @@ struct DraftEditor: View {
         Thumbnail(url: URL(string: url), size: Self.photoSize)
             .contentShape(.rect)
             .onTapGesture {
-                // Not when a long press, to lift it or say it can't be, ends.
-                guard draggedPhoto == nil, stayingPhoto == nil else { return }
+                // Not when a long press that lifted it ends.
+                guard draggedPhoto == nil else { return }
                 viewPhoto(index)
             }
             // One element of its own, as a Button would be.
@@ -468,10 +477,9 @@ struct DraftEditor: View {
             }
             .overlay(alignment: .topTrailing) {
                 Button("Remove Photo", systemImage: "xmark") {
-                    // Not when a long press that lifted the photo, or asked
-                    // to, ends on it, which a button's action would run for
-                    // too.
-                    guard draggedPhoto == nil, stayingPhoto == nil else { return }
+                    // Not when a long press that lifted the photo ends on
+                    // it, which a button's action would run for too.
+                    guard draggedPhoto == nil else { return }
                     onRemove()
                 }
                 .labelStyle(.iconOnly)
@@ -497,42 +505,42 @@ struct DraftEditor: View {
     private static let photoSize: CGFloat = 88
     private static let photoSpacing: CGFloat = 8
 
-    /// Picked up by a long press, the photo at `path` lifts, to follow the
-    /// finger along the strip.
-    private func liftPhoto(_ path: String) {
-        draggedPhoto = path
+    /// Picked up by a long press, `photo` lifts, to follow the finger along
+    /// the strip.
+    private func liftPhoto(_ photo: Photo) {
+        draggedPhoto = photo
         dragShift = 0
         dragOffset = 0
         lifts += 1
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
-    /// The lifted photo at `path` follows the finger along the strip; the
-    /// others slide aside to show where it lands. `translation` is how far
-    /// the finger has gone since the press.
-    private func dragPhoto(_ path: String, by translation: CGFloat) {
+    /// The lifted `photo` follows the finger along the strip; the others
+    /// slide aside to show where it lands. `translation` is how far the
+    /// finger has gone since the press.
+    private func dragPhoto(_ photo: Photo, by translation: CGFloat) {
         // Not once another finger has picked up another photo.
-        guard draggedPhoto == path else { return }
+        guard draggedPhoto == photo else { return }
         dragOffset = translation - dragShift
         // Once over the middle of the next photo, move there. The draft as it
         // is now, since each move changes it mid-drag.
         let photos = draft?.photos ?? []
         let step = Self.photoSize + Self.photoSpacing
-        guard let from = photos.firstIndex(of: path) else { return }
+        guard let from = photos.firstIndex(of: photo) else { return }
         let to = dragOffset > step / 2 && from < photos.count - 1 ? from + 1
             : dragOffset < -step / 2 && from > 0 ? from - 1
             : from
         guard to != from else { return }
-        movePhoto(path, to: to)
+        movePhoto(photo, to: to)
         // Where it went, which is nowhere if the draft started uploading.
-        guard let moved = draft?.photos.firstIndex(of: path), moved != from else { return }
+        guard let moved = draft?.photos.firstIndex(of: photo), moved != from else { return }
         dragShift += CGFloat(moved - from) * step
         dragOffset = translation - dragShift
     }
 
     /// Let go: the photo eases into the place it was moved to.
-    private func dropPhoto(_ path: String) {
-        guard draggedPhoto == path else { return }
+    private func dropPhoto(_ photo: Photo) {
+        guard draggedPhoto == photo else { return }
         let lift = lifts
         withAnimation(.spring(duration: 0.25)) {
             dragOffset = 0
@@ -548,58 +556,23 @@ struct DraftEditor: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: Self.photoSpacing) {
                         let urls = photoURLs(draft)
-                        ForEach(
-                            Array(draft.retainedImages.enumerated()), id: \.element.cid
-                        ) { index, image in
-                            removablePhoto(url: urls[index], index: index, of: urls.count) {
-                                core.update(.removeRetainedImage(id: id, cid: image.cid))
-                            }
-                            // A long press, which picks up a photo added here
-                            // to move it, says why this one stays put: an edit
-                            // can't change the order of the server's photos.
-                            .gesture(LongPressDrag(
-                                onStart: {
-                                    // From the press, as a lift is, so the tap
-                                    // and remove button that letting go also
-                                    // reaches leave it be.
-                                    stayingPhoto = image.cid
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                },
-                                onDrag: { _ in },
-                                // On letting go, which would otherwise close it
-                                // again as a touch outside it.
-                                onEnd: { explainingStay = true }
-                            ))
-                            .popover(isPresented: Binding(
-                                get: { explainingStay && stayingPhoto == image.cid },
-                                set: {
-                                    if !$0 {
-                                        stayingPhoto = nil
-                                        explainingStay = false
-                                    }
-                                }
-                            )) {
-                                Text("Photos already uploaded can't be moved yet.")
-                                    .font(.footnote)
-                                    .frame(maxWidth: 240)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding()
-                                    .presentationCompactAdaptation(.popover)
-                            }
-                        }
-                        // The server keeps the photos it has first, so only
-                        // these move, and only among themselves.
-                        ForEach(Array(draft.photos.enumerated()), id: \.element) { offset, path in
-                            let index = draft.retainedImages.count + offset
-                            let dragged = draggedPhoto == path
+                        // Those from the server move among those added here,
+                        // as an edit can put them in any order.
+                        ForEach(Array(draft.photos.enumerated()), id: \.element) { index, photo in
+                            let dragged = draggedPhoto == photo
                             removablePhoto(
                                 url: urls[index], index: index, of: urls.count,
-                                moveLeft: offset > 0
-                                    ? { movePhoto(path, to: offset - 1) } : nil,
-                                moveRight: offset < draft.photos.count - 1
-                                    ? { movePhoto(path, to: offset + 1) } : nil
+                                moveLeft: index > 0
+                                    ? { movePhoto(photo, to: index - 1) } : nil,
+                                moveRight: index < draft.photos.count - 1
+                                    ? { movePhoto(photo, to: index + 1) } : nil
                             ) {
-                                core.update(.removePhoto(id: id, path: path))
+                                switch photo {
+                                case let .local(path):
+                                    core.update(.removePhoto(id: id, path: path))
+                                case let .remote(image):
+                                    core.update(.removeRetainedImage(id: id, cid: image.cid))
+                                }
                             }
                             .scaleEffect(dragged ? 1.08 : 1)
                             .shadow(radius: dragged ? 8 : 0)
@@ -607,9 +580,9 @@ struct DraftEditor: View {
                             .zIndex(dragged ? 1 : 0)
                             .animation(.easeOut(duration: 0.15), value: dragged)
                             .gesture(LongPressDrag(
-                                onStart: { liftPhoto(path) },
-                                onDrag: { dragPhoto(path, by: $0) },
-                                onEnd: { dropPhoto(path) }
+                                onStart: { liftPhoto(photo) },
+                                onDrag: { dragPhoto(photo, by: $0) },
+                                onEnd: { dropPhoto(photo) }
                             ))
                         }
                         Menu {

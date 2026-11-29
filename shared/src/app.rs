@@ -18,8 +18,8 @@ use crate::{
         file_request,
     },
     model::{
-        Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, RemoteImage, TaxonPick,
-        User,
+        Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, Photo, RemoteImage,
+        TaxonPick, User, stored_drafts,
     },
 };
 
@@ -109,12 +109,11 @@ pub enum Event {
         id: String,
         cid: String,
     },
-    /// Move one of the photos added on the device to place `to` among them,
-    /// or last if `to` is past the end. Photos kept from the server stay
-    /// first and in their order, which is all the server can keep.
+    /// Move one of the draft's photos, from the device or the server, to
+    /// place `to` among them, or last if `to` is past the end.
     MovePhoto {
         id: String,
-        path: String,
+        photo: Photo,
         to: u32,
     },
     SetRemarks {
@@ -325,8 +324,8 @@ pub struct DraftView {
     /// Discarding its changes would lose something: it differs from its
     /// last save, or, never saved, it is new or differs from the server.
     pub has_unsaved_changes: bool,
-    pub photos: Vec<String>,
-    pub retained_images: Vec<RemoteImage>,
+    /// In their order, with the server's photos at full URLs.
+    pub photos: Vec<Photo>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub uncertainty_meters: Option<i32>,
@@ -735,7 +734,7 @@ impl Model {
             url,
             token,
             json,
-            photo_paths: draft.photos.clone(),
+            photo_paths: draft.local_photos(),
         })
         .then_send(move |result| Event::Submitted { id, result })
     }
@@ -765,8 +764,9 @@ impl Model {
     /// The occurrence as the user last saved an edit of it, while that edit
     /// hasn't reached the server, and whether the edit changes anything.
     /// Changes made since the save, which may yet be discarded, don't show.
-    /// Also returns the photos the edit adds, which are on the device.
-    fn with_saved_edit(&self, occurrence: &Occurrence) -> Option<(Occurrence, bool, Vec<String>)> {
+    /// Also returns the edit's photos, in its order, the ones it adds being
+    /// on the device.
+    fn with_saved_edit(&self, occurrence: &Occurrence) -> Option<(Occurrence, bool, Vec<Photo>)> {
         let draft = self
             .drafts
             .iter()
@@ -775,48 +775,49 @@ impl Model {
         let mut edited = occurrence.with_edit(&draft, String::new());
         // Not a new revision until the server has it.
         edited.cid.clone_from(&occurrence.cid);
-        let changed = edited != *occurrence || !draft.photos.is_empty();
+        let changed = edited != *occurrence || !draft.local_photos().is_empty();
         Some((edited, changed, draft.photos))
     }
 
     fn occurrence_view(&self, occurrence: &Occurrence) -> OccurrenceView {
-        // Photos sent but not yet on the server's copy, then any added in an
-        // edit saved since.
-        let mut local: Vec<String> = self
+        // Photos sent but not yet on the server's copy.
+        let sent = self
             .sent
             .iter()
             .filter(|s| s.occurrence.uri == occurrence.uri)
-            .flat_map(|s| s.photos.clone())
-            .collect();
+            .flat_map(|s| s.photos.iter().cloned().map(Photo::Local));
         match self.with_saved_edit(occurrence) {
+            // The photos of an edit saved since, in its order, ahead of
+            // those sent.
             Some((edited, changed, photos)) => {
-                local.extend(photos);
-                self.view_of(&edited, changed, &local)
+                let photos: Vec<Photo> = photos.into_iter().chain(sent).collect();
+                self.view_of(&edited, changed, &photos)
             }
-            None => self.view_of(occurrence, false, &local),
+            None => {
+                let photos: Vec<Photo> = occurrence.photos().chain(sent).collect();
+                self.view_of(occurrence, false, &photos)
+            }
         }
     }
 
-    /// `local` are photos to show from the device, after the server's.
+    /// `photos` are the photos to show, in order, in place of the
+    /// occurrence's.
     fn view_of(
         &self,
         occurrence: &Occurrence,
         has_unsent_changes: bool,
-        local: &[String],
+        photos: &[Photo],
     ) -> OccurrenceView {
         let taxonomy = occurrence.effective_taxonomy.as_ref();
         let scientific_name = taxonomy
             .map(|t| t.scientific_name.clone())
             .or_else(|| occurrence.community_id.clone());
-        let image_urls: Vec<String> = occurrence
-            .images
+        let image_urls: Vec<String> = photos
             .iter()
-            .map(|i| absolute(&self.base_url, &i.url))
-            .chain(
-                local
-                    .iter()
-                    .map(|path| format!("{}/{path}", self.photos_url)),
-            )
+            .map(|photo| match photo {
+                Photo::Remote(image) => absolute(&self.base_url, &image.url),
+                Photo::Local(path) => format!("{}/{path}", self.photos_url),
+            })
             .collect();
         let observer = &occurrence.observer;
         OccurrenceView {
@@ -945,8 +946,7 @@ impl App for Observing {
                 model.drafts.push(Draft {
                     id: id.clone(),
                     remote_uri: None,
-                    photos: photos.into_iter().map(|p| p.path).collect(),
-                    retained_images: vec![],
+                    photos: photos.into_iter().map(|p| Photo::Local(p.path)).collect(),
                     latitude: located.map(|l| l.0),
                     longitude: located.map(|l| l.1),
                     uncertainty_meters: located.and_then(|l| l.2),
@@ -1002,17 +1002,20 @@ impl App for Observing {
                 if model.editable(&id).is_none() {
                     return Model::delete_photos(paths);
                 }
-                model.edit(&id, |draft| draft.photos.extend(paths))
+                model.edit(&id, |draft| {
+                    draft.photos.extend(paths.into_iter().map(Photo::Local));
+                })
             }
             Event::RemovePhoto { id, path } => {
+                let photo = Photo::Local(path.clone());
                 // Delete the file only once the draft has let go of it.
                 if !model
                     .editable(&id)
-                    .is_some_and(|d| d.photos.contains(&path))
+                    .is_some_and(|d| d.photos.contains(&photo))
                 {
                     return Command::done();
                 }
-                let edit = model.edit(&id, |draft| draft.photos.retain(|p| *p != path));
+                let edit = model.edit(&id, |draft| draft.photos.retain(|p| *p != photo));
                 // A photo the last save holds stays until the removal is
                 // saved, in case the change is discarded.
                 let saved = model
@@ -1020,18 +1023,20 @@ impl App for Observing {
                     .iter()
                     .find(|d| d.id == id)
                     .and_then(|d| d.saved.as_ref())
-                    .is_some_and(|s| s.photos.contains(&path));
+                    .is_some_and(|s| s.photos.contains(&photo));
                 if saved {
                     return edit;
                 }
                 Command::all([edit, Model::delete_photos(vec![path])])
             }
             Event::RemoveRetainedImage { id, cid } => model.edit(&id, |draft| {
-                draft.retained_images.retain(|i| i.cid != cid);
+                draft
+                    .photos
+                    .retain(|p| !matches!(p, Photo::Remote(i) if i.cid == cid));
             }),
-            Event::MovePhoto { id, path, to } => {
+            Event::MovePhoto { id, photo, to } => {
                 let Some((from, count)) = model.editable(&id).and_then(|d| {
-                    let from = d.photos.iter().position(|p| *p == path)?;
+                    let from = d.photos.iter().position(|p| p.is(&photo))?;
                     Some((from, d.photos.len()))
                 }) else {
                     return Command::done();
@@ -1194,7 +1199,7 @@ impl App for Observing {
                 };
                 // Photos added to the edit would never be sent.
                 let photos = draft.all_photos();
-                draft.photos.clear();
+                draft.photos.retain(|p| matches!(p, Photo::Remote(_)));
                 draft.saved = None;
                 draft.deleting = true;
                 draft.status = DraftStatus::Queued;
@@ -1280,12 +1285,13 @@ impl App for Observing {
                         // has them; the rest can go.
                         let mut unused = draft.all_photos();
                         if let Some((occurrence, new)) = sent {
-                            unused.retain(|p| !draft.photos.contains(p));
+                            let photos = draft.local_photos();
+                            unused.retain(|p| !photos.contains(p));
                             commands.push(model.forget_sent(&occurrence.uri));
                             model.sent.push(Sent {
                                 occurrence,
                                 new,
-                                photos: draft.photos.clone(),
+                                photos,
                                 misses: 0,
                             });
                             commands.push(model.show_sent(&[], false));
@@ -1328,9 +1334,7 @@ impl App for Observing {
                 Command::all(commands)
             }
             Event::DraftsLoaded(bytes) => {
-                let Some(mut saved) =
-                    bytes.and_then(|b| serde_json::from_slice::<Vec<Draft>>(&b).ok())
-                else {
+                let Some(mut saved) = bytes.and_then(|b| stored_drafts(&b)) else {
                     return Command::done();
                 };
                 // An upload interrupted by the app closing never reported
@@ -1599,13 +1603,15 @@ impl App for Observing {
                     has_changes: model.has_changes(d),
                     saved: d.saved.is_some(),
                     has_unsaved_changes: model.has_unsaved_changes(d),
-                    photos: d.photos.clone(),
-                    retained_images: d
-                        .retained_images
+                    photos: d
+                        .photos
                         .iter()
-                        .map(|i| RemoteImage {
-                            cid: i.cid.clone(),
-                            url: absolute(&model.base_url, &i.url),
+                        .map(|photo| match photo {
+                            Photo::Remote(i) => Photo::Remote(RemoteImage {
+                                cid: i.cid.clone(),
+                                url: absolute(&model.base_url, &i.url),
+                            }),
+                            Photo::Local(_) => photo.clone(),
                         })
                         .collect(),
                     latitude: d.latitude,
