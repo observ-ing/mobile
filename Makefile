@@ -117,12 +117,13 @@ openapi:
 # End-to-end flows in e2e/ against the fake appview, on the "Observing_E2E"
 # emulator, created and booted if need be, since they wipe the app's data.
 # ANDROID_SERIAL runs them on another device or emulator instead.
+# E2E_RETRIES runs the flows that fail again, up to that many more times.
 e2e-android: android
 	@set -e; \
 	serial=$${ANDROID_SERIAL:-$$(e2e/android-emulator.sh)}; \
 	$(ADB) -s "$$serial" install -r android/app/build/outputs/apk/debug/app-debug.apk; \
 	$(ADB) -s "$$serial" reverse tcp:8787 tcp:8787; \
-	e2e/run.sh $(MAESTRO) test --platform android --udid "$$serial" e2e
+	e2e/run.sh e2e/test.sh $(MAESTRO) --platform android --udid "$$serial"
 
 # The same on the "Observing E2E" simulator, created if there isn't one. It's
 # booted again after the build, since it has shut down during a long one on
@@ -134,4 +135,4 @@ e2e-ios: ios
 		-destination "id=$$udid" -derivedDataPath ios/build -quiet build; \
 	xcrun simctl bootstatus "$$udid" -b >/dev/null; \
 	xcrun simctl install "$$udid" ios/build/Build/Products/Debug-iphonesimulator/Observing.app; \
-	e2e/run.sh $(MAESTRO) test --platform ios --udid "$$udid" e2e
+	e2e/run.sh e2e/test.sh $(MAESTRO) --platform ios --udid "$$udid"

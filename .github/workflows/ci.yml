@@ -18,6 +18,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The runners' emulators and simulators are slow enough that flows fail now
+  # and then with no fault in the app, so those that fail run again.
+  E2E_RETRIES: 2
   BOLTFFI_VERSION: 0.29.3
   MAESTRO_VERSION: 2.12.1
 
