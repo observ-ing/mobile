@@ -67,7 +67,9 @@ against `fake-appview`.
   Android one runs without a window and stays running for the next run;
   creating it takes an installed phone system image and the SDK
   Command-line Tools. `ANDROID_SERIAL` runs the Android flows on another
-  device instead. Results and failure screenshots are in `~/.maestro/tests/`.
+  device instead. `E2E_RETRIES=2` runs flows that fail again, up to twice
+  more, as CI does. Results and failure screenshots are in
+  `~/.maestro/tests/`.
 
 To look around the apps signed in by hand, run `make fake-appview`, install
 a debug build, and launch it with the arguments:
