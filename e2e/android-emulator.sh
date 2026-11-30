@@ -85,6 +85,10 @@ for _ in $(seq 300); do
   fi
   if [ "$("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]
   then
+    # No "isn't responding" dialogs. On a slow first boot, as on GitHub's
+    # runners, Pixel Launcher can stop responding, and its dialog then covers
+    # the app for every flow.
+    "$adb" -s "$serial" shell settings put global hide_error_dialogs 1
     echo "$serial"
     exit 0
   fi
