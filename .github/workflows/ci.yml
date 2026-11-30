@@ -71,12 +71,16 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
 
+      # Maestro names its results after the flows, and upload-artifact refuses
+      # names with characters such as quotes in them, so they go in a tarball.
+      - if: failure()
+        run: tar -czf "$RUNNER_TEMP/maestro-tests.tar.gz" -C ~/.maestro tests || true
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-android
           path: |
-            ~/.maestro/tests/
+            ${{ runner.temp }}/maestro-tests.tar.gz
             ${{ runner.temp }}/fake-appview.*
             ${{ runner.temp }}/observing-e2e-emulator.log
           if-no-files-found: ignore
@@ -100,10 +104,12 @@ jobs:
           TMPDIR: ${{ runner.temp }}
 
       - if: failure()
+        run: tar -czf "$RUNNER_TEMP/maestro-tests.tar.gz" -C ~/.maestro tests || true
+      - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-ios
           path: |
-            ~/.maestro/tests/
+            ${{ runner.temp }}/maestro-tests.tar.gz
             ${{ runner.temp }}/fake-appview.*
           if-no-files-found: ignore
