@@ -49,8 +49,11 @@ name: Switching between grid and list keeps the place
           {"rkey": "s39", "scientificName": "Species 39"},
           {"rkey": "s40", "scientificName": "Species 40"}]}
 - runFlow: ../subflows/launch-signed-in.yaml
+# Longer than the default 20 seconds: on a slow simulator, as on CI, each
+# swipe and look takes several seconds, and this scrolls a long way.
 - scrollUntilVisible:
     element: .*Species 20.*
+    timeout: 60000
     centerElement: true
 - tapOn: List
 - assertVisible: .*Species 20.*
