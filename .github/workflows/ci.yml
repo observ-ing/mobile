@@ -50,12 +50,13 @@ jobs:
       # The JDK the Gradle daemon asks for in gradle-daemon-jvm.properties,
       # the NDK used to develop with, and an x86_64 phone image of the
       # version the local e2e emulator runs, which e2e/android-emulator.sh
-      # makes its emulator from.
+      # makes its emulator from. It's one without the Play Store, which keeps
+      # a new emulator busy enough that apps stop responding.
       - name: Set up the Android SDK
         run: |
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" \
-            "emulator" "system-images;android-36.1;google_apis_playstore;x86_64"
+            "emulator" "system-images;android-36.1;google_apis;x86_64"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
