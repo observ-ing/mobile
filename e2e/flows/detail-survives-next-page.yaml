@@ -44,9 +44,12 @@ name: The detail screen stays open as the next page loads
           {"rkey": "s33", "scientificName": "Species 33"},
           {"rkey": "s34", "scientificName": "Species 34"}]}
 - runFlow: ../subflows/launch-signed-in.yaml
-# The last of the first page of 30, which asks for the next page.
+# The last of the first page of 30, which asks for the next page. Longer than
+# the default 20 seconds: on a slow simulator, as on CI, each swipe and look
+# takes several seconds, and this scrolls a long way.
 - scrollUntilVisible:
     element: .*Species 30.*
+    timeout: 60000
 - tapOn: .*Species 30.*
 - assertVisible: Observer
 - runScript:
