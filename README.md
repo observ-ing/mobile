@@ -32,7 +32,7 @@ make ios              # generate code and ios/Observing.xcodeproj, then build in
 make ios-install      # build and install on connected devices (or IOS_DEVICE)
 make android          # generate code and build android/app/build/outputs/apk/debug
 make android-install  # build and install on connected devices (or ANDROID_SERIAL)
-make e2e-android      # end-to-end flows on a connected device or emulator
+make e2e-android      # end-to-end flows on the "Observing_E2E" emulator
 make e2e-ios          # end-to-end flows on the "Observing E2E" simulator
 ```
 
@@ -62,10 +62,12 @@ against `fake-appview`.
   [installer](https://docs.maestro.dev/getting-started/installing-maestro),
   which puts it in `~/.maestro/bin`; the Makefile looks there and on `PATH`,
   and turns its analytics off. Flows start with `clearState`, which wipes the
-  app's data on the device, so `make e2e-ios` uses a simulator of its own and
-  `make e2e-android` should be pointed (with `ANDROID_SERIAL`) at an emulator
-  whose app data doesn't matter. Results and failure screenshots are in
-  `~/.maestro/tests/`.
+  app's data on the device, so `make e2e-ios` and `make e2e-android` each use
+  a simulator or emulator of their own, created and booted if need be. The
+  Android one runs without a window and stays running for the next run;
+  creating it takes an installed phone system image and the SDK
+  Command-line Tools. `ANDROID_SERIAL` runs the Android flows on another
+  device instead. Results and failure screenshots are in `~/.maestro/tests/`.
 
 To look around the apps signed in by hand, run `make fake-appview`, install
 a debug build, and launch it with the arguments:

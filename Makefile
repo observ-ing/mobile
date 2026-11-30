@@ -114,11 +114,15 @@ openapi:
 		|| { rm -f fake-appview/openapi.json.tmp; exit 1; }; \
 	mv fake-appview/openapi.json.tmp fake-appview/openapi.json
 
-# End-to-end flows in e2e/ against the fake appview, on the connected Android
-# device or emulator (ANDROID_SERIAL picks one). They wipe the app's data.
-e2e-android: android-install
-	$(ADB) reverse tcp:8787 tcp:8787
-	e2e/run.sh $(MAESTRO) test --platform android --udid "$$($(ADB) get-serialno)" e2e
+# End-to-end flows in e2e/ against the fake appview, on the "Observing_E2E"
+# emulator, created and booted if need be, since they wipe the app's data.
+# ANDROID_SERIAL runs them on another device or emulator instead.
+e2e-android: android
+	@set -e; \
+	serial=$${ANDROID_SERIAL:-$$(e2e/android-emulator.sh)}; \
+	$(ADB) -s "$$serial" install -r android/app/build/outputs/apk/debug/app-debug.apk; \
+	$(ADB) -s "$$serial" reverse tcp:8787 tcp:8787; \
+	e2e/run.sh $(MAESTRO) test --platform android --udid "$$serial" e2e
 
 # The same on the "Observing E2E" simulator, created if there isn't one.
 e2e-ios: ios
