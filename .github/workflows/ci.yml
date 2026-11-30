@@ -1,0 +1,109 @@
+# Unit tests for the core and the fake appview, and the end-to-end flows in
+# e2e/ on an Android emulator and an iOS simulator.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces a run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BOLTFFI_VERSION: 0.29.3
+  MAESTRO_VERSION: 2.12.1
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make test
+
+  e2e-android:
+    # Linux, since the arm64 macOS runners can't run the emulator.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # The emulator needs KVM, which runners have but don't open to the
+      # runner's user.
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # The JDK the Gradle daemon asks for in gradle-daemon-jvm.properties,
+      # the NDK used to develop with, and an x86_64 phone image of the
+      # version the local e2e emulator runs, which e2e/android-emulator.sh
+      # makes its emulator from.
+      - name: Set up the Android SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" \
+            "emulator" "system-images;android-36.1;google_apis_playstore;x86_64"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # Every Android target, as boltffi builds them all.
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/tools
+
+      # TMPDIR is where e2e/run.sh and e2e/android-emulator.sh keep their
+      # logs, so they can be uploaded.
+      - run: make e2e-android
+        env:
+          TMPDIR: ${{ runner.temp }}
+
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-android
+          path: |
+            ~/.maestro/tests/
+            ${{ runner.temp }}/fake-appview.*
+            ${{ runner.temp }}/observing-e2e-emulator.log
+          if-no-files-found: ignore
+
+  e2e-ios:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # The Xcode used to develop with, rather than the image's default.
+      - run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+      - run: brew install xcodegen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/tools
+
+      - run: make e2e-ios
+        env:
+          TMPDIR: ${{ runner.temp }}
+
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-ios
+          path: |
+            ~/.maestro/tests/
+            ${{ runner.temp }}/fake-appview.*
+          if-no-files-found: ignore

@@ -1,0 +1,23 @@
+# The tools both end-to-end jobs need beyond Rust: boltffi, which builds the
+# core for each app, and Maestro, which runs the flows. Their versions come
+# from BOLTFFI_VERSION and MAESTRO_VERSION in the workflow.
+name: End-to-end tools
+description: Install boltffi and Maestro
+
+runs:
+  using: composite
+  steps:
+    # Building boltffi takes minutes, so the binary is cached.
+    - id: boltffi
+      uses: actions/cache@v6
+      with:
+        path: ~/.cargo/bin/boltffi
+        key: boltffi-${{ env.BOLTFFI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+    - if: steps.boltffi.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo install boltffi_cli --version "=$BOLTFFI_VERSION" --locked
+
+    # The installer reads MAESTRO_VERSION and puts it in ~/.maestro/bin,
+    # where the Makefile looks.
+    - shell: bash
+      run: curl -fsSL https://get.maestro.mobile.dev | bash
