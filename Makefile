@@ -124,11 +124,14 @@ e2e-android: android
 	$(ADB) -s "$$serial" reverse tcp:8787 tcp:8787; \
 	e2e/run.sh $(MAESTRO) test --platform android --udid "$$serial" e2e
 
-# The same on the "Observing E2E" simulator, created if there isn't one.
+# The same on the "Observing E2E" simulator, created if there isn't one. It's
+# booted again after the build, since it has shut down during a long one on
+# GitHub's runners.
 e2e-ios: ios
 	@set -e; \
 	udid=$$(e2e/ios-simulator.sh); \
 	xcodebuild -project ios/Observing.xcodeproj -scheme Observing -configuration Debug \
 		-destination "id=$$udid" -derivedDataPath ios/build -quiet build; \
+	xcrun simctl bootstatus "$$udid" -b >/dev/null; \
 	xcrun simctl install "$$udid" ios/build/Build/Products/Debug-iphonesimulator/Observing.app; \
 	e2e/run.sh $(MAESTRO) test --platform ios --udid "$$udid" e2e
