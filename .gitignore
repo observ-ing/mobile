@@ -15,5 +15,6 @@ android/app/build/
 android/shared/build/
 android/local.properties
 android/.kotlin/
+android/.idea/
 
 .claude*
