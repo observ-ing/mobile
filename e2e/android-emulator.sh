@@ -10,6 +10,13 @@ sdk="${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
 adb="$sdk/platform-tools/adb"
 emulator="$sdk/emulator/emulator"
 avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
+# One directory for avdmanager to make AVDs in and the emulator to look in.
+# Otherwise avdmanager puts them under
+# XDG_CONFIG_HOME when that's set, as it is on GitHub's runners, but the
+# emulator doesn't look there. avdmanager ignores the setting unless the
+# directory exists.
+export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+mkdir -p "$ANDROID_AVD_HOME"
 
 # The serial of a running emulator of this AVD, if there is one.
 running() {
