@@ -183,8 +183,27 @@ fun MapLibreView(
     val shown = remember { arrayOf(wanted) }
     val currentStyle by rememberUpdatedState(wanted)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The map as soon as there is one, and once a style has loaded into it.
+    val created = remember { arrayOfNulls<MapLibreMap>(1) }
     val holder = remember { arrayOfNulls<MapLibreMap>(1) }
     val currentUpdate by rememberUpdatedState(update)
+    // Whichever style loads first readies the map, so one that fails to
+    // load, as when its server can't be reached, leaves the map ready for
+    // another chosen later. A style replaced before it loads never does.
+    val load = remember {
+        { map: MapLibreMap, url: String ->
+            shown[0] = url
+            map.setStyle(url) {
+                if (holder[0] == null) {
+                    holder[0] = map
+                    onReady(map)
+                }
+                // Nothing recomposes when the style loads, so bring the map
+                // up to date with what the caller has now.
+                currentUpdate(map)
+            }
+        }
+    }
     val state = rememberSaveable(saver = MapState.saver) { MapState(Bundle()) }
     val mapView = remember {
         // Draw into a TextureView. The default SurfaceView sits in its own
@@ -199,17 +218,8 @@ fun MapLibreView(
             state.view = this
             onCreate(state.restored)
             getMapAsync { map ->
-                map.setStyle(shown[0]) {
-                    holder[0] = map
-                    onReady(map)
-                    // Nothing recomposes when the style loads, so bring the
-                    // map up to date with what the caller has now.
-                    if (shown[0] != currentStyle) {
-                        shown[0] = currentStyle
-                        map.setStyle(currentStyle)
-                    }
-                    currentUpdate(map)
-                }
+                created[0] = map
+                load(map, currentStyle)
             }
         }
     }
@@ -250,13 +260,8 @@ fun MapLibreView(
         factory = { mapView },
         modifier = modifier,
         update = {
-            holder[0]?.let { map ->
-                if (shown[0] != wanted) {
-                    shown[0] = wanted
-                    map.setStyle(wanted)
-                }
-                update(map)
-            }
+            created[0]?.let { map -> if (shown[0] != wanted) load(map, wanted) }
+            holder[0]?.let(update)
         },
     )
 }
