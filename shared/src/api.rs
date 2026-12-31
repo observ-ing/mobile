@@ -15,6 +15,27 @@ pub struct MeResponse {
     pub user: Option<User>,
 }
 
+/// The answer to `GET /api/inat/account`.
+#[derive(Deserialize, Debug)]
+pub struct InatAccount {
+    /// Whether the server posts to iNaturalist at all.
+    pub enabled: bool,
+    /// The linked account's login, if one is linked.
+    #[serde(default)]
+    pub login: Option<String>,
+}
+
+/// The parts of `GET /api/user/preferences` this app uses. Unset ones are
+/// null.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    #[serde(default)]
+    pub crosspost_inaturalist: Option<bool>,
+    #[serde(default)]
+    pub crosspost_inaturalist_require_photos: Option<bool>,
+}
+
 /// The answer to creating or updating a record.
 #[derive(Deserialize, Debug)]
 pub struct SavedRecord {
@@ -190,6 +211,7 @@ impl Occurrence {
                 external_records: self.external_records.clone(),
             },
             saved: None,
+            crosspost: None,
         }
     }
 
@@ -341,9 +363,10 @@ pub fn profile_feed_url(base: &str, did: &str) -> String {
 }
 
 /// The JSON body for creating (`POST`) or updating (`PUT`) an occurrence,
-/// without the `images` array, which the shell adds from the photo files.
+/// without the `images` array, which the shell adds from the photo files,
+/// and asking for it to be posted to iNaturalist or not if `crosspost`.
 /// `None` when the draft has no coordinates.
-pub fn occurrence_body(draft: &Draft) -> Option<String> {
+pub fn occurrence_body(draft: &Draft, crosspost: Option<bool>) -> Option<String> {
     let mut body = Map::new();
     body.insert("latitude".into(), json!(draft.latitude?));
     body.insert("longitude".into(), json!(draft.longitude?));
@@ -353,6 +376,7 @@ pub fn occurrence_body(draft: &Draft) -> Option<String> {
         }
     };
     put("uri", draft.remote_uri.as_ref().map(|u| json!(u)));
+    put("crosspostToInaturalist", crosspost.map(|c| json!(c)));
     // A create whose key the server already has is applied to the
     // occurrence there rather than making another.
     put("rkey", draft.rkey.as_ref().map(|k| json!(k)));

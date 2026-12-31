@@ -54,7 +54,9 @@ against `fake-appview`.
   reproduced. Explore's feed comes in pages, as the real one does, and a
   flow can hold the later pages to act while one loads. A flow can also have
   it save an upload but answer with a 504, as a proxy that gave up waiting
-  would, to try the upload again. Each flow seeds it through `POST /fake/reset`; `src/lib.rs`
+  would, to try the upload again. A seed can link an iNaturalist account, and
+  the fake lists the uploads asked to be posted there. Each flow seeds it
+  through `POST /fake/reset`; `src/lib.rs`
   lists the control endpoints.
 - **Signed in without an account.** Debug builds take the server and session
   token as launch arguments, `observingUrl` and `observingToken` (intent

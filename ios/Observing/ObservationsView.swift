@@ -674,6 +674,14 @@ struct DraftEditor: View {
                         }
                     }
             }
+            if draft.offersCrosspost {
+                Section {
+                    Toggle("Also Post to iNaturalist", isOn: Binding(
+                        get: { draft.crosspost },
+                        set: { core.update(.setCrosspost(id: id, on: $0)) }
+                    ))
+                }
+            }
             if case let .failed(reason) = draft.status {
                 Section {
                     Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.red)

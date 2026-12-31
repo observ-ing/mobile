@@ -114,6 +114,66 @@ async fn responses_match_the_spec_and_the_app_reads_them() {
     let (status, saved) = send(&app, Method::POST, "/api/occurrences", Some(created)).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     check("/api/occurrences", "post", &saved);
+
+    let preferences = get(&app, "/api/user/preferences").await;
+    check("/api/user/preferences", "get", &preferences);
+    serde_json::from_value::<shared::api::Preferences>(preferences).unwrap();
+    // Not in the spec, so only read.
+    let account = get(&app, "/api/inat/account").await;
+    serde_json::from_value::<shared::api::InatAccount>(account).unwrap();
+}
+
+#[tokio::test]
+async fn a_seeded_inaturalist_account_is_linked_with_its_preferences() {
+    let app = router(Seed::sample());
+    let account = get(&app, "/api/inat/account").await;
+    assert_eq!(account["login"], Value::Null);
+    let preferences = get(&app, "/api/user/preferences").await;
+    assert_eq!(preferences["crosspostInaturalist"], Value::Null);
+
+    let seed = json!({"inat": {"login": "me_on_inat", "crosspost": true, "requirePhotos": false}});
+    let (status, _) = send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let account = get(&app, "/api/inat/account").await;
+    assert_eq!(account["enabled"], true);
+    assert_eq!(account["login"], "me_on_inat");
+    let preferences = get(&app, "/api/user/preferences").await;
+    assert_eq!(preferences["crosspostInaturalist"], true);
+    assert_eq!(preferences["crosspostInaturalistRequirePhotos"], false);
+}
+
+#[tokio::test]
+async fn creates_asked_to_be_posted_to_inaturalist_are_listed() {
+    let app = router(Seed::default());
+    let body = |crosspost: bool| {
+        let mut body = json!({"latitude": 37.8, "longitude": -122.25});
+        body["crosspostToInaturalist"] = json!(crosspost);
+        body
+    };
+    let (_, posted) = send(&app, Method::POST, "/api/occurrences", Some(body(true))).await;
+    send(&app, Method::POST, "/api/occurrences", Some(body(false))).await;
+    let state = get(&app, "/fake/state").await;
+    assert_eq!(state["crossposted"], json!([posted["uri"]]));
+}
+
+#[tokio::test]
+async fn a_retried_create_is_posted_to_inaturalist_once() {
+    let app = router(Seed {
+        lose_answers: 1,
+        ..Seed::default()
+    });
+    let body = json!({
+        "rkey": RKEY,
+        "latitude": 37.8,
+        "longitude": -122.25,
+        "crosspostToInaturalist": true,
+    });
+    for _ in 0..2 {
+        send(&app, Method::POST, "/api/occurrences", Some(body.clone())).await;
+    }
+    let state = get(&app, "/fake/state").await;
+    let crossposted = state["crossposted"].as_array().unwrap();
+    assert_eq!(crossposted.len(), 1, "{crossposted:?}");
 }
 
 #[tokio::test]
@@ -424,7 +484,9 @@ async fn deleting_needs_a_token_and_the_users_own_occurrence() {
 }
 
 fn many(count: usize) -> Value {
-    let occurrences: Vec<Value> = (0..count).map(|i| json!({"rkey": format!("n{i}")})).collect();
+    let occurrences: Vec<Value> = (0..count)
+        .map(|i| json!({"rkey": format!("n{i}")}))
+        .collect();
     json!({"occurrences": occurrences})
 }
 

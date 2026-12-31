@@ -6,7 +6,7 @@ use crux_kv::{KeyValueOperation, KeyValueResponse, KeyValueResult, value::Value}
 use serde_json::{Value as Json, json};
 
 use crate::{
-    DRAFTS_KEY, EXPLORE_CACHE_KEY, EXPLORE_MODE_KEY, Effect, Event, GRID_SIZE_KEY, Model,
+    DRAFTS_KEY, EXPLORE_CACHE_KEY, EXPLORE_MODE_KEY, Effect, Event, GRID_SIZE_KEY, INAT_KEY, Model,
     Observing, SENT_KEY, ViewModel, YOURS_KEY,
     capabilities::{DelayResult, FileOperation, FileResult, Fix, LocationResult},
     model::{
@@ -251,8 +251,34 @@ fn started(token: Option<&str>, online: bool) -> Shell {
     shell
 }
 
-/// A shell that is signed in and online, with startup requests answered.
+/// A shell that is signed in and online, with startup requests answered,
+/// and no iNaturalist account linked.
 fn signed_in() -> Shell {
+    let mut shell = signed_in_unanswered_inat();
+    answer_inat(&mut shell, None, Json::Null);
+    shell.answer_storage();
+    shell
+}
+
+/// As [`signed_in`], with an iNaturalist account linked and these
+/// preferences.
+fn signed_in_linked(preferences: Json) -> Shell {
+    let mut shell = signed_in_unanswered_inat();
+    answer_inat(&mut shell, Some("me_on_inat"), preferences);
+    shell.answer_storage();
+    shell
+}
+
+/// A shell launched offline, signed in, that knew from an earlier launch
+/// that no iNaturalist account was linked.
+fn started_offline_unlinked() -> Shell {
+    let mut shell = started(Some("tok"), false);
+    shell.answer_read(INAT_KEY, &json!("Unlinked"));
+    shell.answer_storage();
+    shell
+}
+
+fn signed_in_unanswered_inat() -> Shell {
     let mut shell = started(Some("tok"), true);
     shell.answer_storage();
     shell.answer_json(
@@ -426,8 +452,7 @@ fn a_draft_without_coordinates_cannot_be_queued() {
 
 #[test]
 fn a_draft_submitted_offline_waits_then_uploads_when_back_online() {
-    let mut shell = started(Some("tok"), false);
-    shell.answer_storage();
+    let mut shell = started_offline_unlinked();
     new_located_draft(&mut shell, "d1");
     shell.send(Event::SetRemarks {
         id: "d1".into(),
@@ -497,8 +522,7 @@ fn a_draft_submitted_offline_waits_then_uploads_when_back_online() {
 
 #[test]
 fn submitting_saved_drafts_queues_those_that_can_be_sent() {
-    let mut shell = started(Some("tok"), false);
-    shell.answer_storage();
+    let mut shell = started_offline_unlinked();
     new_located_draft(&mut shell, "saved");
     shell.send(Event::NewDraft {
         id: "unlocated".into(),
@@ -594,12 +618,309 @@ fn a_dropped_connection_requeues_the_draft() {
     assert!(shell.take_upload().is_some());
 }
 
+/// Answer the iNaturalist account request that a sign-in makes, as linked
+/// to `login` or not, and the preference request a linked account makes.
+fn answer_inat(shell: &mut Shell, login: Option<&str>, preferences: Json) {
+    shell.answer_json(
+        "/api/inat/account",
+        json!({"enabled": true, "login": login, "linkedAt": null}),
+    );
+    if login.is_some() {
+        shell.answer_json("/api/user/preferences", preferences);
+    }
+}
+
+fn crosspost_preference(on: Option<bool>, require_photos: Option<bool>) -> Json {
+    json!({
+        "defaultLicense": null,
+        "basemap": null,
+        "crosspostInaturalist": on,
+        "crosspostInaturalistRequirePhotos": require_photos,
+    })
+}
+
 /// The JSON body of a pending upload.
 fn upload_body(upload: &crux_core::Request<FileOperation>) -> Json {
     let FileOperation::Submit { json, .. } = &upload.operation else {
         panic!("not an upload")
     };
     serde_json::from_str(json).unwrap()
+}
+
+/// A new draft with coordinates but no photo.
+fn new_draft_without_photo(shell: &mut Shell, id: &str) {
+    shell.send(Event::NewDraft {
+        id: id.into(),
+        now: "2026-11-12T10:00:00-08:00".into(),
+        photos: vec![],
+        use_device_location: false,
+    });
+    shell.send(Event::SetLocation {
+        id: id.into(),
+        latitude: 37.8,
+        longitude: -122.2,
+        uncertainty_meters: None,
+    });
+    shell.answer_storage();
+}
+
+#[test]
+fn a_linked_user_can_post_a_new_draft_to_inaturalist_which_starts_off() {
+    let mut shell = signed_in_linked(crosspost_preference(None, None));
+    new_located_draft(&mut shell, "d1");
+    let draft = &shell.view().drafts[0];
+    assert!(draft.offers_crosspost);
+    assert!(!draft.crosspost);
+
+    shell.send(Event::SetCrosspost {
+        id: "d1".into(),
+        on: true,
+    });
+    assert!(shell.view().drafts[0].crosspost);
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body["crosspostToInaturalist"], true);
+}
+
+#[test]
+fn posting_to_inaturalist_follows_the_preference_and_its_need_for_photos() {
+    let mut shell = signed_in_linked(crosspost_preference(Some(true), None));
+    new_located_draft(&mut shell, "pictured");
+    new_draft_without_photo(&mut shell, "bare");
+    let view = shell.view();
+    assert!(view.drafts[0].crosspost);
+    // Photos are needed unless the user said otherwise.
+    assert!(!view.drafts[1].crosspost);
+
+    let mut shell = signed_in_linked(crosspost_preference(Some(true), Some(false)));
+    new_draft_without_photo(&mut shell, "bare");
+    assert!(shell.view().drafts[0].crosspost);
+
+    // Turned off by the user, it stays off.
+    shell.send(Event::SetCrosspost {
+        id: "bare".into(),
+        on: false,
+    });
+    shell.send(Event::SubmitDraft { id: "bare".into() });
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body["crosspostToInaturalist"], false);
+}
+
+#[test]
+fn a_draft_without_a_choice_takes_the_preference_as_it_is_when_it_uploads() {
+    let mut shell = signed_in_unanswered_inat();
+    new_draft_without_photo(&mut shell, "bare");
+    shell.send(Event::SubmitDraft { id: "bare".into() });
+    assert!(
+        shell.take_upload().is_none(),
+        "it waits to know whether to post it"
+    );
+
+    answer_inat(
+        &mut shell,
+        Some("me_on_inat"),
+        crosspost_preference(Some(true), Some(false)),
+    );
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body["crosspostToInaturalist"], true);
+}
+
+#[test]
+fn a_choice_made_before_the_account_is_known_again_is_kept() {
+    let mut shell = signed_in_linked(crosspost_preference(None, None));
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SetCrosspost {
+        id: "d1".into(),
+        on: true,
+    });
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    let writes = shell.answer_storage();
+    let (_, saved) = writes.iter().rfind(|(key, _)| key == DRAFTS_KEY).unwrap();
+
+    // Relaunched offline, queued, and online again before the account is
+    // loaded.
+    let mut relaunched = started(Some("tok"), false);
+    relaunched.answer_read(DRAFTS_KEY, saved);
+    relaunched.answer_storage();
+    relaunched.send(Event::SubmitDraft { id: "d1".into() });
+    relaunched.send(Event::ConnectivityChanged { online: true });
+    let body = upload_body(&relaunched.take_upload().unwrap());
+    assert_eq!(body["crosspostToInaturalist"], true);
+}
+
+#[test]
+fn the_account_is_remembered_for_an_offline_launch() {
+    let mut shell = signed_in_unanswered_inat();
+    answer_inat(
+        &mut shell,
+        Some("me_on_inat"),
+        crosspost_preference(Some(true), Some(false)),
+    );
+    let writes = shell.answer_storage();
+    let (_, stored) = writes.iter().rfind(|(key, _)| key == INAT_KEY).unwrap();
+
+    let mut relaunched = started(Some("tok"), false);
+    relaunched.answer_read(INAT_KEY, stored);
+    relaunched.answer_storage();
+    new_draft_without_photo(&mut relaunched, "bare");
+    assert!(relaunched.view().drafts[0].offers_crosspost);
+    assert!(relaunched.view().drafts[0].crosspost);
+    relaunched.send(Event::SubmitDraft { id: "bare".into() });
+    relaunched.send(Event::ConnectivityChanged { online: true });
+    let body = upload_body(&relaunched.take_upload().unwrap());
+    assert_eq!(body["crosspostToInaturalist"], true);
+}
+
+#[test]
+fn the_account_is_checked_again_and_a_failed_check_changes_nothing() {
+    let mut shell = signed_in_linked(crosspost_preference(Some(true), Some(false)));
+    new_draft_without_photo(&mut shell, "bare");
+
+    // Pulling to refresh checks again, as linking or the preference may
+    // have changed on the web.
+    shell.send(Event::SyncNow);
+    shell.fail_http("/api/inat/account");
+    assert!(shell.view().drafts[0].crosspost);
+    shell.send(Event::SyncNow);
+    shell.answer_json(
+        "/api/inat/account",
+        json!({"enabled": true, "login": "me_on_inat"}),
+    );
+    shell.fail_http("/api/user/preferences");
+    assert!(shell.view().drafts[0].crosspost);
+
+    shell.send(Event::SyncNow);
+    answer_inat(
+        &mut shell,
+        Some("me_on_inat"),
+        crosspost_preference(Some(false), None),
+    );
+    assert!(!shell.view().drafts[0].crosspost);
+    shell.send(Event::ConnectivityChanged { online: false });
+    shell.send(Event::ConnectivityChanged { online: true });
+    answer_inat(&mut shell, None, Json::Null);
+    assert!(!shell.view().drafts[0].offers_crosspost);
+}
+
+#[test]
+fn the_account_is_unknown_until_a_check_succeeds() {
+    let mut shell = signed_in_unanswered_inat();
+    shell.fail_http("/api/inat/account");
+    new_draft_without_photo(&mut shell, "bare");
+    assert!(!shell.view().drafts[0].offers_crosspost);
+    shell.send(Event::SubmitDraft { id: "bare".into() });
+    assert!(shell.take_upload().is_none());
+
+    shell.send(Event::SyncNow);
+    answer_inat(
+        &mut shell,
+        Some("me_on_inat"),
+        crosspost_preference(Some(true), Some(false)),
+    );
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body["crosspostToInaturalist"], true);
+}
+
+#[test]
+fn an_answer_for_an_account_signed_out_of_is_dropped() {
+    let mut shell = signed_in_unanswered_inat();
+    shell.send(Event::SignedOut);
+    shell.answer_json(
+        "/api/inat/account",
+        json!({"enabled": true, "login": "me_on_inat"}),
+    );
+    assert!(
+        !shell
+            .http_urls()
+            .iter()
+            .any(|u| u.contains("/api/user/preferences"))
+    );
+    new_located_draft(&mut shell, "d1");
+    assert!(!shell.view().drafts[0].offers_crosspost);
+}
+
+#[test]
+fn a_queued_draft_takes_the_default_of_the_account_that_uploads_it() {
+    let mut shell = signed_in_linked(crosspost_preference(Some(true), Some(false)));
+    shell.send(Event::ConnectivityChanged { online: false });
+    new_draft_without_photo(&mut shell, "bare");
+    shell.send(Event::SubmitDraft { id: "bare".into() });
+    shell.send(Event::SignedOut);
+    let writes = shell.answer_storage();
+    let (_, stored) = writes.iter().rfind(|(key, _)| key == INAT_KEY).unwrap();
+    assert_eq!(stored, &json!("Unknown"), "the account is forgotten");
+
+    shell.send(Event::SignedIn {
+        token: "tok2".into(),
+    });
+    shell.send(Event::ConnectivityChanged { online: true });
+    shell.answer_json(
+        "/oauth/me",
+        json!({"user": {"did": "did:plc:other", "handle": "other.test"}}),
+    );
+    assert!(shell.take_upload().is_none());
+    answer_inat(&mut shell, None, Json::Null);
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body.get("crosspostToInaturalist"), None);
+}
+
+#[test]
+fn without_a_linked_account_posting_to_inaturalist_is_not_offered() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    assert!(!shell.view().drafts[0].offers_crosspost);
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body.get("crosspostToInaturalist"), None);
+
+    // A server that can't post to iNaturalist answers 404.
+    let mut shell = signed_in_unanswered_inat();
+    shell.answer_http(
+        "/api/inat/account",
+        HttpResult::Ok(HttpResponse::status(404).build()),
+    );
+    new_located_draft(&mut shell, "d1");
+    assert!(!shell.view().drafts[0].offers_crosspost);
+}
+
+#[test]
+fn an_edit_is_not_offered_posting_to_inaturalist() {
+    let mut shell = signed_in_linked(crosspost_preference(Some(true), Some(false)));
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [occurrence("at://me/occ/1", "Quercus agrifolia", None)]}),
+    );
+    shell.send(Event::EditOccurrence {
+        id: "e1".into(),
+        uri: "at://me/occ/1".into(),
+    });
+    assert!(!shell.view().drafts[0].offers_crosspost);
+    shell.send(Event::SubmitDraft { id: "e1".into() });
+    let body = upload_body(&shell.take_upload().unwrap());
+    assert_eq!(body.get("crosspostToInaturalist"), None);
+}
+
+#[test]
+fn discarding_changes_puts_back_the_choice_to_post_to_inaturalist() {
+    let mut shell = signed_in_linked(crosspost_preference(None, None));
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SaveDraft { id: "d1".into() });
+    shell.send(Event::SetCrosspost {
+        id: "d1".into(),
+        on: true,
+    });
+    assert!(shell.view().drafts[0].has_unsaved_changes);
+    shell.send(Event::DiscardChanges { id: "d1".into() });
+    assert!(!shell.view().drafts[0].crosspost);
+}
+
+#[test]
+fn signing_out_forgets_the_inaturalist_account() {
+    let mut shell = signed_in_linked(crosspost_preference(None, None));
+    shell.send(Event::SignedOut);
+    new_located_draft(&mut shell, "d1");
+    assert!(!shell.view().drafts[0].offers_crosspost);
 }
 
 /// The microseconds since the epoch that a TID records.
@@ -661,6 +982,8 @@ fn retrying_a_new_draft_sends_the_same_record_key() {
     let (_, saved) = writes.iter().rfind(|(key, _)| key == DRAFTS_KEY).unwrap();
     let mut relaunched = started(Some("tok"), true);
     relaunched.answer_read(DRAFTS_KEY, saved);
+    // Known to be unlinked, so the upload needn't wait for the account.
+    relaunched.answer_read(INAT_KEY, &json!("Unlinked"));
     relaunched.send(Event::SubmitDraft { id: "d1".into() });
     let upload = relaunched.take_upload().unwrap();
     assert_eq!(upload_body(&upload)["rkey"], rkey);
@@ -718,6 +1041,8 @@ fn a_draft_saved_before_record_keys_uploads_without_one() {
 
     let mut relaunched = started(Some("tok"), true);
     relaunched.answer_read(DRAFTS_KEY, &saved);
+    // Known to be unlinked, so the upload needn't wait for the account.
+    relaunched.answer_read(INAT_KEY, &json!("Unlinked"));
     relaunched.send(Event::SubmitDraft { id: "d1".into() });
     let body = upload_body(&relaunched.take_upload().unwrap());
     assert_eq!(body.get("rkey"), None);
