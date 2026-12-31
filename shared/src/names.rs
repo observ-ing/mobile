@@ -29,6 +29,56 @@ const ITALIC_RANKS: &[&str] = &[
     "subform",
 ];
 
+/// Ranks above genus, whose names are set upright. A name of any other
+/// rank, one these lists don't know, goes by its words as one of no rank.
+const UPRIGHT_RANKS: &[&str] = &[
+    "domain",
+    "superkingdom",
+    "kingdom",
+    "subkingdom",
+    "infrakingdom",
+    "superphylum",
+    "phylum",
+    "subphylum",
+    "infraphylum",
+    "superdivision",
+    "division",
+    "subdivision",
+    "infradivision",
+    "superclass",
+    "class",
+    "subclass",
+    "infraclass",
+    "subterclass",
+    "parvclass",
+    "superlegion",
+    "legion",
+    "sublegion",
+    "infralegion",
+    "supercohort",
+    "cohort",
+    "subcohort",
+    "infracohort",
+    "magnorder",
+    "superorder",
+    "grandorder",
+    "order",
+    "suborder",
+    "infraorder",
+    "parvorder",
+    "zoosection",
+    "zoosubsection",
+    "superfamily",
+    "epifamily",
+    "family",
+    "subfamily",
+    "infrafamily",
+    "supertribe",
+    "tribe",
+    "subtribe",
+    "infratribe",
+];
+
 /// Words within a name that say a rank, mark a hybrid, or qualify the name,
 /// which stay upright.
 const UPRIGHT_WORDS: &[&str] = &[
@@ -60,14 +110,18 @@ const UPRIGHT_WORDS: &[&str] = &[
 ];
 
 /// `name`, of `rank` if known, in the runs it is set in, its words one space
-/// apart. Without a rank, or with an empty one, a name of two words or more is taken to be of a
-/// species or below, and a single word, which could be a family as well as a
-/// genus, is set upright.
+/// apart. Without a rank, or with an empty or unfamiliar one, a name of two
+/// words or more is taken to be of a species or below, and a single word,
+/// which could be a family as well as a genus, is set upright.
 pub fn name_parts(name: &str, rank: Option<&str>) -> Vec<NamePart> {
     let words: Vec<&str> = name.split_whitespace().collect();
-    let italic_name = match rank.filter(|r| !r.is_empty()) {
-        Some(rank) => ITALIC_RANKS.contains(&rank.to_ascii_lowercase().as_str()),
-        None => words.len() > 1,
+    let rank = rank.unwrap_or_default().to_ascii_lowercase();
+    let italic_name = if ITALIC_RANKS.contains(&rank.as_str()) {
+        true
+    } else if UPRIGHT_RANKS.contains(&rank.as_str()) {
+        false
+    } else {
+        words.len() > 1
     };
     let mut parts = vec![];
     let mut in_cultivar = false;
@@ -138,6 +192,31 @@ mod tests {
     fn a_name_above_genus_is_upright() {
         assert_eq!(parts("Fagaceae", Some("family")), vec![upright("Fagaceae")]);
         assert_eq!(parts("Plantae", Some("kingdom")), vec![upright("Plantae")]);
+    }
+
+    #[test]
+    fn a_rank_not_known_to_be_above_genus_goes_by_the_name() {
+        assert_eq!(
+            parts("Rosa 'Peace'", Some("cultivar")),
+            vec![italic("Rosa"), upright(" 'Peace'")]
+        );
+        assert_eq!(
+            parts("Rubus fruticosus agg.", Some("species_aggregate")),
+            vec![italic("Rubus fruticosus"), upright(" agg.")]
+        );
+        assert_eq!(
+            parts("Quercus agrifolia", Some("unranked")),
+            vec![italic("Quercus agrifolia")]
+        );
+        assert_eq!(
+            parts("Rosaceae", Some("unranked")),
+            vec![upright("Rosaceae")]
+        );
+        assert_eq!(
+            parts("Rosoideae", Some("subfamily")),
+            vec![upright("Rosoideae")]
+        );
+        assert_eq!(parts("Roseae", Some("tribe")), vec![upright("Roseae")]);
     }
 
     #[test]

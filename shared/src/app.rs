@@ -843,8 +843,13 @@ impl Model {
             .map(|name| name_parts(name, rank.as_deref()))
             .unwrap_or_default();
         let common_name = taxonomy.and_then(|t| t.vernacular_name.clone());
+        // A common name that is the scientific name, as some genera have,
+        // is the scientific name, and the shells show it only once.
         let title_parts = match (&common_name, &scientific_name) {
             (None, Some(_)) => scientific_name_parts.clone(),
+            (Some(common), Some(scientific)) if common == scientific => {
+                scientific_name_parts.clone()
+            }
             _ => vec![NamePart {
                 text: common_name.clone().unwrap_or_else(|| "Unidentified".into()),
                 italic: false,

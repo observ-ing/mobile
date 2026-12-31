@@ -893,10 +893,14 @@ fn occurrence_names_come_in_the_styles_they_are_set_in() {
         .as_object_mut()
         .unwrap()
         .remove("effectiveTaxonomy");
+    // Some genera go by their scientific name in English too.
+    let mut same = occurrence("at://a/4", "Rhododendron", None);
+    same["effectiveTaxonomy"]["vernacularName"] = json!("Rhododendron");
+    same["effectiveTaxonomy"]["rank"] = json!("genus");
     shell.send(Event::RefreshExplore);
     shell.answer_json(
         "/api/feeds/explore",
-        json!({"occurrences": [common, variety, unidentified]}),
+        json!({"occurrences": [common, variety, unidentified, same]}),
     );
     let view = shell.view();
 
@@ -914,6 +918,7 @@ fn occurrence_names_come_in_the_styles_they_are_set_in() {
     assert_eq!(view.explore[1].scientific_name_parts, variety_parts);
     assert_eq!(view.explore[2].title_parts, vec![upright("Unidentified")]);
     assert_eq!(view.explore[2].scientific_name_parts, vec![]);
+    assert_eq!(view.explore[3].title_parts, vec![italic("Rhododendron")]);
 }
 
 #[test]
