@@ -157,6 +157,26 @@ async fn creates_asked_to_be_posted_to_inaturalist_are_listed() {
 }
 
 #[tokio::test]
+async fn a_retried_create_is_posted_to_inaturalist_once() {
+    let app = router(Seed {
+        lose_answers: 1,
+        ..Seed::default()
+    });
+    let body = json!({
+        "rkey": RKEY,
+        "latitude": 37.8,
+        "longitude": -122.25,
+        "crosspostToInaturalist": true,
+    });
+    for _ in 0..2 {
+        send(&app, Method::POST, "/api/occurrences", Some(body.clone())).await;
+    }
+    let state = get(&app, "/fake/state").await;
+    let crossposted = state["crossposted"].as_array().unwrap();
+    assert_eq!(crossposted.len(), 1, "{crossposted:?}");
+}
+
+#[tokio::test]
 async fn an_edit_held_from_indexing_shows_only_once_indexed() {
     let app = router(Seed {
         hold_indexing: true,
@@ -268,6 +288,64 @@ async fn writes_need_a_token_and_the_users_own_occurrence() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+const RKEY: &str = "3n252ecvddasb";
+
+/// Create an occurrence with these remarks, under `rkey` if given.
+async fn create(app: &Router, rkey: Option<&str>, remarks: &str) -> (StatusCode, Value) {
+    let mut body = json!({"latitude": 37.8, "longitude": -122.25, "occurrenceRemarks": remarks});
+    if let Some(rkey) = rkey {
+        body["rkey"] = json!(rkey);
+    }
+    send(app, Method::POST, "/api/occurrences", Some(body)).await
+}
+
+#[tokio::test]
+async fn a_create_is_saved_under_the_key_the_client_chose() {
+    let app = router(Seed::default());
+    let (status, saved) = create(&app, Some(RKEY), "first").await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let uri = format!("at://{USER_DID}/bio.lexicons.temp.v0-1.occurrence/{RKEY}");
+    assert_eq!(saved["uri"], uri);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore), vec![uri.as_str()]);
+}
+
+#[tokio::test]
+async fn a_create_with_a_key_already_used_applies_to_that_occurrence() {
+    let app = router(Seed::default());
+    let (_, first) = create(&app, Some(RKEY), "first").await;
+    let (status, again) = create(&app, Some(RKEY), "again").await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["uri"], first["uri"]);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 1);
+    assert_eq!(explore["occurrences"][0]["occurrenceRemarks"], "again");
+
+    // Without a key, each create is another occurrence.
+    for _ in 0..2 {
+        create(&app, None, "keyless").await;
+    }
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 3);
+}
+
+#[tokio::test]
+async fn a_create_whose_answer_is_lost_is_still_saved() {
+    let app = router(Seed {
+        lose_answers: 1,
+        ..Seed::default()
+    });
+    let (status, _) = create(&app, Some(RKEY), "first").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 1);
+
+    let (status, _) = create(&app, Some(RKEY), "first").await;
+    assert_eq!(status, StatusCode::OK);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 1);
 }
 
 #[tokio::test]
@@ -406,7 +484,9 @@ async fn deleting_needs_a_token_and_the_users_own_occurrence() {
 }
 
 fn many(count: usize) -> Value {
-    let occurrences: Vec<Value> = (0..count).map(|i| json!({"rkey": format!("n{i}")})).collect();
+    let occurrences: Vec<Value> = (0..count)
+        .map(|i| json!({"rkey": format!("n{i}")}))
+        .collect();
     json!({"occurrences": occurrences})
 }
 

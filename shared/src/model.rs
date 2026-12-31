@@ -107,6 +107,12 @@ pub enum DraftStatus {
 pub struct Draft {
     pub id: String,
     pub remote_uri: Option<String>,
+    /// The record key a new occurrence is created under, chosen once so that
+    /// trying its upload again, after an answer that never came, can't
+    /// create it twice. `None` for an edit, and for a draft saved before
+    /// drafts had one.
+    #[serde(default)]
+    pub rkey: Option<String>,
     pub photos: Vec<Photo>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,

@@ -490,7 +490,9 @@ fn a_draft_submitted_offline_waits_then_uploads_when_back_online() {
     assert_eq!(url, "https://observ.ing/api/occurrences");
     assert_eq!(token, "tok");
     assert_eq!(photo_paths, vec!["d1.jpg"]);
-    let body: Json = serde_json::from_str(&json).unwrap();
+    let mut body: Json = serde_json::from_str(&json).unwrap();
+    let rkey = body.as_object_mut().unwrap().remove("rkey");
+    assert!(rkey.is_some_and(|k| k.is_string()));
     assert_eq!(
         body,
         json!({
@@ -638,7 +640,7 @@ fn crosspost_preference(on: Option<bool>, require_photos: Option<bool>) -> Json 
 }
 
 /// The JSON body of a pending upload.
-fn sent_json(upload: &crux_core::Request<FileOperation>) -> Json {
+fn upload_body(upload: &crux_core::Request<FileOperation>) -> Json {
     let FileOperation::Submit { json, .. } = &upload.operation else {
         panic!("not an upload")
     };
@@ -676,7 +678,7 @@ fn a_linked_user_can_post_a_new_draft_to_inaturalist_which_starts_off() {
     });
     assert!(shell.view().drafts[0].crosspost);
     shell.send(Event::SubmitDraft { id: "d1".into() });
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body["crosspostToInaturalist"], true);
 }
 
@@ -700,7 +702,7 @@ fn posting_to_inaturalist_follows_the_preference_and_its_need_for_photos() {
         on: false,
     });
     shell.send(Event::SubmitDraft { id: "bare".into() });
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body["crosspostToInaturalist"], false);
 }
 
@@ -719,7 +721,7 @@ fn a_draft_without_a_choice_takes_the_preference_as_it_is_when_it_uploads() {
         Some("me_on_inat"),
         crosspost_preference(Some(true), Some(false)),
     );
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body["crosspostToInaturalist"], true);
 }
 
@@ -742,7 +744,7 @@ fn a_choice_made_before_the_account_is_known_again_is_kept() {
     relaunched.answer_storage();
     relaunched.send(Event::SubmitDraft { id: "d1".into() });
     relaunched.send(Event::ConnectivityChanged { online: true });
-    let body = sent_json(&relaunched.take_upload().unwrap());
+    let body = upload_body(&relaunched.take_upload().unwrap());
     assert_eq!(body["crosspostToInaturalist"], true);
 }
 
@@ -765,7 +767,7 @@ fn the_account_is_remembered_for_an_offline_launch() {
     assert!(relaunched.view().drafts[0].crosspost);
     relaunched.send(Event::SubmitDraft { id: "bare".into() });
     relaunched.send(Event::ConnectivityChanged { online: true });
-    let body = sent_json(&relaunched.take_upload().unwrap());
+    let body = upload_body(&relaunched.take_upload().unwrap());
     assert_eq!(body["crosspostToInaturalist"], true);
 }
 
@@ -815,7 +817,7 @@ fn the_account_is_unknown_until_a_check_succeeds() {
         Some("me_on_inat"),
         crosspost_preference(Some(true), Some(false)),
     );
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body["crosspostToInaturalist"], true);
 }
 
@@ -858,7 +860,7 @@ fn a_queued_draft_takes_the_default_of_the_account_that_uploads_it() {
     );
     assert!(shell.take_upload().is_none());
     answer_inat(&mut shell, None, Json::Null);
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body.get("crosspostToInaturalist"), None);
 }
 
@@ -868,7 +870,7 @@ fn without_a_linked_account_posting_to_inaturalist_is_not_offered() {
     new_located_draft(&mut shell, "d1");
     assert!(!shell.view().drafts[0].offers_crosspost);
     shell.send(Event::SubmitDraft { id: "d1".into() });
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body.get("crosspostToInaturalist"), None);
 
     // A server that can't post to iNaturalist answers 404.
@@ -895,7 +897,7 @@ fn an_edit_is_not_offered_posting_to_inaturalist() {
     });
     assert!(!shell.view().drafts[0].offers_crosspost);
     shell.send(Event::SubmitDraft { id: "e1".into() });
-    let body = sent_json(&shell.take_upload().unwrap());
+    let body = upload_body(&shell.take_upload().unwrap());
     assert_eq!(body.get("crosspostToInaturalist"), None);
 }
 
@@ -919,6 +921,131 @@ fn signing_out_forgets_the_inaturalist_account() {
     shell.send(Event::SignedOut);
     new_located_draft(&mut shell, "d1");
     assert!(!shell.view().drafts[0].offers_crosspost);
+}
+
+/// The microseconds since the epoch that a TID records.
+fn tid_micros(tid: &str) -> u64 {
+    const ALPHABET: &[u8] = b"234567abcdefghijklmnopqrstuvwxyz";
+    let value = tid.bytes().fold(0u64, |value, c| {
+        let digit = ALPHABET.iter().position(|&a| a == c).unwrap() as u64;
+        (value << 5) | digit
+    });
+    value >> 10
+}
+
+#[test]
+fn a_new_drafts_record_key_is_a_tid_from_when_it_was_made() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let body = upload_body(&shell.take_upload().unwrap());
+    let rkey = body["rkey"]
+        .as_str()
+        .expect("a new draft sends its record key");
+    assert_eq!(rkey.len(), 13);
+    assert!(rkey.starts_with(|c| "234567abcdefghij".contains(c)));
+    assert!(
+        rkey.chars()
+            .all(|c| "234567abcdefghijklmnopqrstuvwxyz".contains(c))
+    );
+    // 2026-11-12T10:00:00-08:00, the `now` the draft was made with.
+    assert_eq!(tid_micros(rkey) / 1_000_000, 1_794_506_400);
+}
+
+#[test]
+fn retrying_a_new_draft_sends_the_same_record_key() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SubmitDraft { id: "d1".into() });
+    let mut upload = shell.take_upload().unwrap();
+    let rkey = upload_body(&upload)["rkey"].clone();
+    assert!(rkey.is_string());
+    // The server may have created the occurrence before the answer was lost.
+    upload
+        .resolve(FileResult::Failed {
+            message: "timed out".into(),
+        })
+        .unwrap();
+    shell.settle();
+    shell.send(Event::SyncNow);
+    let mut upload = shell.take_upload().unwrap();
+    assert_eq!(upload_body(&upload)["rkey"], rkey);
+
+    upload
+        .resolve(FileResult::Response {
+            status: 502,
+            body: "Bad Gateway".into(),
+        })
+        .unwrap();
+    shell.settle();
+    let writes = shell.answer_storage();
+    let (_, saved) = writes.iter().rfind(|(key, _)| key == DRAFTS_KEY).unwrap();
+    let mut relaunched = started(Some("tok"), true);
+    relaunched.answer_read(DRAFTS_KEY, saved);
+    // Known to be unlinked, so the upload needn't wait for the account.
+    relaunched.answer_read(INAT_KEY, &json!("Unlinked"));
+    relaunched.send(Event::SubmitDraft { id: "d1".into() });
+    let upload = relaunched.take_upload().unwrap();
+    assert_eq!(upload_body(&upload)["rkey"], rkey);
+}
+
+#[test]
+fn drafts_made_at_the_same_moment_get_different_record_keys() {
+    let mut shell = signed_in();
+    for (id, now) in [
+        ("d1", "2026-11-12T10:00:00-08:00"),
+        ("d2", "2026-11-12T18:00:00Z"),
+    ] {
+        shell.send(Event::NewDraft {
+            id: id.into(),
+            now: now.into(),
+            photos: vec![NewPhoto {
+                latitude: Some(37.8),
+                longitude: Some(-122.2),
+                ..photo(&format!("{id}.jpg"))
+            }],
+            use_device_location: false,
+        });
+        shell.answer_storage();
+        shell.send(Event::SubmitDraft { id: id.into() });
+    }
+    let mut first = shell.take_upload().unwrap();
+    let first_rkey = upload_body(&first)["rkey"].as_str().unwrap().to_string();
+    first
+        .resolve(FileResult::Response {
+            status: 200,
+            body: r#"{"success":true,"uri":"at://x","cid":"c"}"#.into(),
+        })
+        .unwrap();
+    shell.settle();
+    let second = shell.take_upload().unwrap();
+    let second_rkey = upload_body(&second)["rkey"].as_str().unwrap().to_string();
+    assert_ne!(first_rkey, second_rkey);
+    assert_eq!(tid_micros(&first_rkey) / 1_000_000, 1_794_506_400);
+    assert_eq!(tid_micros(&second_rkey) / 1_000_000, 1_794_506_400);
+}
+
+#[test]
+fn a_draft_saved_before_record_keys_uploads_without_one() {
+    let mut shell = started(None, false);
+    shell.answer_storage();
+    new_located_draft(&mut shell, "d1");
+    shell.send(Event::SetRemarks {
+        id: "d1".into(),
+        remarks: "under the oak".into(),
+    });
+    let writes = shell.answer_storage();
+    let (_, saved) = writes.last().unwrap();
+    let mut saved = saved.clone();
+    saved[0].as_object_mut().unwrap().remove("rkey");
+
+    let mut relaunched = started(Some("tok"), true);
+    relaunched.answer_read(DRAFTS_KEY, &saved);
+    // Known to be unlinked, so the upload needn't wait for the account.
+    relaunched.answer_read(INAT_KEY, &json!("Unlinked"));
+    relaunched.send(Event::SubmitDraft { id: "d1".into() });
+    let body = upload_body(&relaunched.take_upload().unwrap());
+    assert_eq!(body.get("rkey"), None);
 }
 
 #[test]

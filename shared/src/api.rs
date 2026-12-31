@@ -187,6 +187,7 @@ impl Occurrence {
         Draft {
             id,
             remote_uri: Some(self.uri.clone()),
+            rkey: None,
             photos: self.photos().collect(),
             latitude: self.location.as_ref().map(|l| l.latitude),
             longitude: self.location.as_ref().map(|l| l.longitude),
@@ -376,6 +377,9 @@ pub fn occurrence_body(draft: &Draft, crosspost: Option<bool>) -> Option<String>
     };
     put("uri", draft.remote_uri.as_ref().map(|u| json!(u)));
     put("crosspostToInaturalist", crosspost.map(|c| json!(c)));
+    // A create whose key the server already has is applied to the
+    // occurrence there rather than making another.
+    put("rkey", draft.rkey.as_ref().map(|k| json!(k)));
     put(
         "coordinateUncertaintyInMeters",
         draft.uncertainty_meters.map(|u| json!(u)),
