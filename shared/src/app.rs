@@ -21,6 +21,7 @@ use crate::{
         Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, Photo, RemoteImage,
         TaxonPick, User, stored_drafts,
     },
+    names::{NamePart, name_parts},
 };
 
 pub const DRAFTS_KEY: &str = "drafts";
@@ -332,6 +333,9 @@ pub struct DraftView {
     pub event_date: Option<String>,
     pub remarks: String,
     pub taxon: Option<TaxonPick>,
+    /// The taxon's scientific name in the styles it is set in; empty
+    /// without a taxon.
+    pub taxon_name_parts: Vec<NamePart>,
     pub status: DraftStatus,
     pub can_submit: bool,
     /// Waiting for the device's location.
@@ -343,7 +347,12 @@ pub struct OccurrenceView {
     pub uri: String,
     /// Common name, else scientific name, else "Unidentified".
     pub title: String,
+    /// The title in the styles it is set in: a scientific name in its parts,
+    /// anything else upright.
+    pub title_parts: Vec<NamePart>,
     pub scientific_name: Option<String>,
+    /// The scientific name in the styles it is set in; empty without one.
+    pub scientific_name_parts: Vec<NamePart>,
     pub observer: String,
     pub observer_avatar: Option<String>,
     /// The rank of the identification, as the server sends it ("species").
@@ -381,9 +390,17 @@ pub struct ViewModel {
     /// URIs of occurrences deleted or waiting to be, which the lists leave
     /// out.
     pub deleted: Vec<String>,
-    pub taxon_results: Vec<TaxonPick>,
+    pub taxon_results: Vec<TaxonResult>,
     pub grid_size: GridSize,
     pub explore_mode: ExploreMode,
+}
+
+/// A taxon found by the taxon search, with its scientific name in the
+/// styles it is set in.
+#[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TaxonResult {
+    pub taxon: TaxonPick,
+    pub name_parts: Vec<NamePart>,
 }
 
 #[derive(Default)]
@@ -820,13 +837,27 @@ impl Model {
             })
             .collect();
         let observer = &occurrence.observer;
+        let rank = taxonomy.and_then(|t| t.rank.clone());
+        let scientific_name_parts = scientific_name
+            .as_deref()
+            .map(|name| name_parts(name, rank.as_deref()))
+            .unwrap_or_default();
+        let common_name = taxonomy.and_then(|t| t.vernacular_name.clone());
+        let title_parts = match (&common_name, &scientific_name) {
+            (None, Some(_)) => scientific_name_parts.clone(),
+            _ => vec![NamePart {
+                text: common_name.clone().unwrap_or_else(|| "Unidentified".into()),
+                italic: false,
+            }],
+        };
         OccurrenceView {
             uri: occurrence.uri.clone(),
-            title: taxonomy
-                .and_then(|t| t.vernacular_name.clone())
+            title: common_name
                 .or_else(|| scientific_name.clone())
                 .unwrap_or_else(|| "Unidentified".into()),
+            title_parts,
             scientific_name,
+            scientific_name_parts,
             // The appview sends "" for an account with no display name.
             observer: [&observer.display_name, &observer.handle]
                 .into_iter()
@@ -835,7 +866,7 @@ impl Model {
                 .cloned()
                 .unwrap_or_else(|| observer.did.clone()),
             observer_avatar: observer.avatar.clone(),
-            rank: taxonomy.and_then(|t| t.rank.clone()),
+            rank,
             event_date: occurrence.event_date.clone(),
             latitude: occurrence.location.as_ref().map(|l| l.latitude),
             longitude: occurrence.location.as_ref().map(|l| l.longitude),
@@ -1620,6 +1651,11 @@ impl App for Observing {
                     event_date: d.event_date.clone(),
                     remarks: d.remarks.clone(),
                     taxon: d.taxon.clone(),
+                    taxon_name_parts: d
+                        .taxon
+                        .as_ref()
+                        .map(|t| name_parts(&t.scientific_name, Some(&t.rank)))
+                        .unwrap_or_default(),
                     status: d.status.clone(),
                     can_submit: d.can_submit(),
                     locating: model.locating.contains(&d.id),
@@ -1657,7 +1693,14 @@ impl App for Observing {
                         .filter_map(|d| d.remote_uri.clone()),
                 )
                 .collect(),
-            taxon_results: model.taxon_results.clone(),
+            taxon_results: model
+                .taxon_results
+                .iter()
+                .map(|taxon| TaxonResult {
+                    taxon: taxon.clone(),
+                    name_parts: name_parts(&taxon.scientific_name, Some(&taxon.rank)),
+                })
+                .collect(),
         }
     }
 }

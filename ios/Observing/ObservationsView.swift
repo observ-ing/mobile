@@ -134,7 +134,7 @@ struct DraftRow: View {
         HStack(spacing: 12) {
             Thumbnail(url: draft.photos.first.flatMap(core.photos.url))
             VStack(alignment: .leading, spacing: 2) {
-                Text(draft.taxon?.commonName ?? draft.taxon?.scientificName ?? "Unknown")
+                DraftTaxonName(draft: draft)
                     .font(.headline)
                 if let date = Dates.display(draft.eventDate) {
                     Text(date).font(.caption).foregroundStyle(.secondary)
@@ -609,7 +609,7 @@ struct DraftEditor: View {
                     TaxonSearch(draftID: id)
                 } label: {
                     LabeledContent("Species") {
-                        Text(draft.taxon?.commonName ?? draft.taxon?.scientificName ?? "Unknown")
+                        DraftTaxonName(draft: draft)
                     }
                 }
                 DatePicker("Observed", selection: Binding(
@@ -760,12 +760,12 @@ struct TaxonSearch: View {
             }
             // Different taxa can share a scientific name, so the whole
             // record is the key.
-            ForEach(core.view.taxonResults, id: \.self) { taxon in
+            ForEach(core.view.taxonResults, id: \.self) { result in
                 Button {
-                    core.update(.setTaxon(id: draftID, taxon: taxon))
+                    core.update(.setTaxon(id: draftID, taxon: result.taxon))
                     dismiss()
                 } label: {
-                    TaxonLabel(taxon: taxon)
+                    TaxonLabel(result: result)
                 }
                 .tint(.primary)
             }
@@ -903,6 +903,22 @@ private struct LongPressDrag: UIGestureRecognizerRepresentable {
             onEnd()
         default:
             break
+        }
+    }
+}
+
+/// The draft's taxon by its common name, else its scientific name, else
+/// "Unknown".
+private struct DraftTaxonName: View {
+    let draft: DraftView
+
+    var body: some View {
+        if let common = draft.taxon?.commonName {
+            Text(common)
+        } else if draft.taxon != nil {
+            TaxonName(parts: draft.taxonNameParts)
+        } else {
+            Text("Unknown")
         }
     }
 }

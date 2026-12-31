@@ -67,7 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -476,7 +476,6 @@ private fun CardDetails(occurrence: OccurrenceView, date: String?, showObserver:
         Text(
             subtitle(occurrence),
             style = MaterialTheme.typography.bodyMedium,
-            fontStyle = if (hasBothNames(occurrence)) FontStyle.Italic else FontStyle.Normal,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -573,11 +572,10 @@ private fun CardTitle(
     modifier: Modifier = Modifier,
 ) {
     val scientific = occurrence.scientificName
-    Text(
-        occurrence.title,
+    TaxonName(
+        occurrence.titleParts,
         modifier,
         style = style,
-        fontStyle = if (occurrence.title == scientific) FontStyle.Italic else FontStyle.Normal,
         color = if (scientific == null) {
             MaterialTheme.colorScheme.onSurfaceVariant
         } else {
@@ -592,10 +590,10 @@ private fun hasBothNames(occurrence: OccurrenceView) =
     occurrence.scientificName != null && occurrence.title != occurrence.scientificName
 
 /** The scientific name under a common one, the rank under a scientific one. */
-private fun subtitle(occurrence: OccurrenceView): String = when {
-    occurrence.scientificName == null -> "Needs ID"
-    hasBothNames(occurrence) -> occurrence.scientificName!!
-    else -> occurrence.rank?.replaceFirstChar { it.uppercase() }.orEmpty()
+private fun subtitle(occurrence: OccurrenceView): AnnotatedString = when {
+    occurrence.scientificName == null -> AnnotatedString("Needs ID")
+    hasBothNames(occurrence) -> occurrence.scientificNameParts.styled()
+    else -> AnnotatedString(occurrence.rank?.replaceFirstChar { it.uppercase() }.orEmpty())
 }
 
 /** The observer's avatar, with their initial underneath until it loads. */

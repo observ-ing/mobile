@@ -12,6 +12,7 @@ use crate::{
     model::{
         Bbox, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, Photo, RemoteImage, TaxonPick,
     },
+    names::NamePart,
 };
 
 /// Runs the app the way a shell would: collects the effects each update asks
@@ -866,6 +867,95 @@ fn explore_occurrences_carry_what_grid_cards_show() {
     assert_eq!(card.uncertainty_meters, Some(30));
 }
 
+fn italic(text: &str) -> NamePart {
+    NamePart {
+        text: text.into(),
+        italic: true,
+    }
+}
+
+fn upright(text: &str) -> NamePart {
+    NamePart {
+        text: text.into(),
+        italic: false,
+    }
+}
+
+#[test]
+fn occurrence_names_come_in_the_styles_they_are_set_in() {
+    let mut shell = signed_in();
+    let common = occurrence("at://a/1", "Quercus agrifolia", None);
+    let mut variety = occurrence("at://a/2", "Quercus agrifolia var. oxyadenia", None);
+    variety["effectiveTaxonomy"]["vernacularName"] = Json::Null;
+    variety["effectiveTaxonomy"]["rank"] = json!("variety");
+    let mut unidentified = occurrence("at://a/3", "", None);
+    unidentified
+        .as_object_mut()
+        .unwrap()
+        .remove("effectiveTaxonomy");
+    shell.send(Event::RefreshExplore);
+    shell.answer_json(
+        "/api/feeds/explore",
+        json!({"occurrences": [common, variety, unidentified]}),
+    );
+    let view = shell.view();
+
+    assert_eq!(view.explore[0].title_parts, vec![upright("Coast Live Oak")]);
+    assert_eq!(
+        view.explore[0].scientific_name_parts,
+        vec![italic("Quercus agrifolia")]
+    );
+    let variety_parts = vec![
+        italic("Quercus agrifolia"),
+        upright(" var. "),
+        italic("oxyadenia"),
+    ];
+    assert_eq!(view.explore[1].title_parts, variety_parts);
+    assert_eq!(view.explore[1].scientific_name_parts, variety_parts);
+    assert_eq!(view.explore[2].title_parts, vec![upright("Unidentified")]);
+    assert_eq!(view.explore[2].scientific_name_parts, vec![]);
+}
+
+#[test]
+fn taxon_search_results_carry_their_names_styled_by_rank() {
+    let mut shell = signed_in();
+    shell.send(Event::SearchTaxa {
+        query: "fag".into(),
+    });
+    shell.answer_json(
+        "q=fag",
+        json!({"results": [
+            {"scientificName": "Fagaceae", "rank": "family"},
+            {"scientificName": "Fagus", "rank": "genus"},
+        ]}),
+    );
+    let parts: Vec<_> = shell
+        .view()
+        .taxon_results
+        .iter()
+        .map(|r| r.name_parts.clone())
+        .collect();
+    assert_eq!(
+        parts,
+        vec![vec![upright("Fagaceae")], vec![italic("Fagus")]]
+    );
+}
+
+#[test]
+fn a_drafts_taxon_carries_its_name_styled_by_rank() {
+    let mut shell = signed_in();
+    new_located_draft(&mut shell, "d1");
+    assert_eq!(shell.view().drafts[0].taxon_name_parts, vec![]);
+    shell.send(Event::SetTaxon {
+        id: "d1".into(),
+        taxon: Some(live_oak()),
+    });
+    assert_eq!(
+        shell.view().drafts[0].taxon_name_parts,
+        vec![italic("Quercus agrifolia")]
+    );
+}
+
 #[test]
 fn the_grid_size_is_saved_and_restored_at_launch() {
     let mut shell = started(None, false);
@@ -1112,7 +1202,10 @@ fn taxon_search_ignores_short_queries_and_stale_answers() {
     let result = |name: &str| json!({"results": [{"scientificName": name, "rank": "genus"}]});
     shell.answer_json("q=quercus", result("Quercus"));
     shell.answer_json("q=que", result("Quelea"));
-    assert_eq!(shell.view().taxon_results[0].scientific_name, "Quercus");
+    assert_eq!(
+        shell.view().taxon_results[0].taxon.scientific_name,
+        "Quercus"
+    );
 }
 
 #[test]
@@ -1139,7 +1232,7 @@ fn taxon_search_results_carry_photos() {
         .view()
         .taxon_results
         .iter()
-        .map(|t| t.photo_url.clone())
+        .map(|r| r.taxon.photo_url.clone())
         .collect();
     assert_eq!(
         photos,
@@ -1171,7 +1264,7 @@ fn taxon_search_drops_repeated_results() {
         .view()
         .taxon_results
         .iter()
-        .map(|t| t.taxon_id.clone())
+        .map(|r| r.taxon.taxon_id.clone())
         .collect();
     assert_eq!(ids, vec![Some("gbif:1".into()), Some("gbif:2".into())]);
 }

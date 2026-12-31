@@ -484,7 +484,6 @@ private struct OccurrenceCard: View {
             CardTitle(occurrence: occurrence).font(.headline)
             Text(subtitle)
                 .font(.subheadline)
-                .italic(hasBothNames)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             HStack(spacing: 6) {
@@ -512,10 +511,10 @@ private struct OccurrenceCard: View {
     }
 
     /// The scientific name under a common one, the rank under a scientific one.
-    private var subtitle: String {
-        guard let scientific = occurrence.scientificName else { return "Needs ID" }
-        if hasBothNames { return scientific }
-        return occurrence.rank?.capitalized ?? ""
+    private var subtitle: AttributedString {
+        guard occurrence.scientificName != nil else { return "Needs ID" }
+        if hasBothNames { return occurrence.scientificNameParts.styled }
+        return AttributedString(occurrence.rank?.capitalized ?? "")
     }
 }
 
@@ -564,8 +563,7 @@ private struct CardTitle: View {
     let occurrence: OccurrenceView
 
     var body: some View {
-        Text(occurrence.title)
-            .italic(occurrence.title == occurrence.scientificName)
+        TaxonName(parts: occurrence.titleParts)
             .foregroundStyle(occurrence.scientificName == nil ? .secondary : .primary)
             .lineLimit(1)
     }

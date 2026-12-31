@@ -3,6 +3,7 @@ mod app;
 pub mod capabilities;
 pub mod ffi;
 pub mod model;
+pub mod names;
 
 #[cfg(test)]
 mod tests;
