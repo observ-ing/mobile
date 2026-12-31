@@ -1,0 +1,35 @@
+# The detail screen's map of a location opens full screen, where it can
+# switch to satellite imagery.
+appId: ing.observ.app
+name: A location's map opens full screen and shows satellite imagery
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "uncertaintyMeters": 30}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- scrollUntilVisible:
+    element: Location map
+- tapOn: Location map
+- runFlow:
+    file: ../subflows/expect-map-style.yaml
+    env:
+      STYLE: Map
+- tapOn: Satellite
+- runFlow:
+    file: ../subflows/expect-map-style.yaml
+    env:
+      STYLE: Satellite
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Back
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Close
+- assertVisible: Location map

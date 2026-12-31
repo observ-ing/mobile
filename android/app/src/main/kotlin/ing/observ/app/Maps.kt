@@ -48,6 +48,9 @@ fun mapStyle(dark: Boolean): String {
     return "https://basemaps.cartocdn.com/gl/$name-gl-style/style.json"
 }
 
+/** Esri's World Imagery, shipped with the app in the top-level maps folder. */
+const val SATELLITE_STYLE = "asset://satellite.json"
+
 /** Mean radius of the Earth, in meters. */
 private const val EARTH_RADIUS = 6_371_000.0
 
@@ -162,16 +165,23 @@ private class MapState(val restored: Bundle) {
  * A MapLibre map that follows the composition's lifecycle. [onReady] runs
  * once with the loaded map; [update] runs on every recomposition after that.
  * The map keeps its camera when its screen is recreated, so [onReady] should
- * not move the camera on a map that has already been shown.
+ * not move the camera on a map that has already been shown. [style] is a
+ * style's URL, the basemap for the system's theme if null; the map switches
+ * to another one given later, keeping what has been added to it.
  */
 @Composable
 fun MapLibreView(
     modifier: Modifier = Modifier,
+    style: String? = null,
     onReady: (MapLibreMap) -> Unit,
     update: (MapLibreMap) -> Unit = {},
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
+    val wanted = style ?: mapStyle(dark)
+    // The style the map was last given.
+    val shown = remember { arrayOf(wanted) }
+    val currentStyle by rememberUpdatedState(wanted)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val holder = remember { arrayOfNulls<MapLibreMap>(1) }
     val currentUpdate by rememberUpdatedState(update)
@@ -189,11 +199,15 @@ fun MapLibreView(
             state.view = this
             onCreate(state.restored)
             getMapAsync { map ->
-                map.setStyle(mapStyle(dark)) {
+                map.setStyle(shown[0]) {
                     holder[0] = map
                     onReady(map)
                     // Nothing recomposes when the style loads, so bring the
                     // map up to date with what the caller has now.
+                    if (shown[0] != currentStyle) {
+                        shown[0] = currentStyle
+                        map.setStyle(currentStyle)
+                    }
                     currentUpdate(map)
                 }
             }
@@ -232,5 +246,17 @@ fun MapLibreView(
             if (state.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
         }
     }
-    AndroidView(factory = { mapView }, modifier = modifier, update = { holder[0]?.let(update) })
+    AndroidView(
+        factory = { mapView },
+        modifier = modifier,
+        update = {
+            holder[0]?.let { map ->
+                if (shown[0] != wanted) {
+                    shown[0] = wanted
+                    map.setStyle(wanted)
+                }
+                update(map)
+            }
+        },
+    )
 }

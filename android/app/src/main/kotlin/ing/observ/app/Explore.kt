@@ -855,13 +855,13 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
             pageSpacing = 16.dp,
             // An index past the end only while the pager catches up.
             key = { latestPages.getOrNull(it)?.uri ?: it },
-        ) { page -> latestPages.getOrNull(page)?.let { OccurrenceDetails(it) } }
+        ) { page -> latestPages.getOrNull(page)?.let { OccurrenceDetails(it, navigation) } }
     }
 }
 
 /** An occurrence's photos and details, scrolling down the screen. */
 @Composable
-private fun OccurrenceDetails(occurrence: OccurrenceView) {
+private fun OccurrenceDetails(occurrence: OccurrenceView, navigation: NavHostController) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(bottom = 16.dp),
@@ -933,16 +933,26 @@ private fun OccurrenceDetails(occurrence: OccurrenceView) {
             val uncertainty = occurrence.uncertaintyMeters
             val circleColor = MaterialTheme.colorScheme.primary.toArgb()
             SectionCard {
-                MapLibreView(
-                    Modifier.fillMaxWidth().height(220.dp),
-                    onReady = { map ->
-                        val position = LatLng(latitude, longitude)
-                        map.uiSettings.setAllGesturesEnabled(false)
-                        map.frame(position, uncertainty, 12.0)
-                        uncertainty?.let { map.addAccuracyCircle(position, it, circleColor) }
-                        map.addMarker(MarkerOptions().position(position))
-                    },
-                )
+                Box(Modifier.fillMaxWidth().height(220.dp)) {
+                    MapLibreView(
+                        Modifier.fillMaxSize(),
+                        onReady = { map ->
+                            val position = LatLng(latitude, longitude)
+                            map.uiSettings.setAllGesturesEnabled(false)
+                            map.frame(position, uncertainty, 12.0)
+                            uncertainty?.let { map.addAccuracyCircle(position, it, circleColor) }
+                            map.addMarker(MarkerOptions().position(position))
+                        },
+                    )
+                    // Over the map, which would take the tap for itself.
+                    Box(
+                        Modifier.matchParentSize()
+                            .semantics { contentDescription = "Location map" }
+                            .clickable(onClickLabel = "View full screen") {
+                                navigation.openMap(latitude, longitude, uncertainty)
+                            },
+                    )
+                }
                 Detail(
                     "Location",
                     "%.5f, %.5f".format(latitude, longitude) +

@@ -668,6 +668,7 @@ struct OccurrenceDetail: View {
     /// The photo shown, here and full screen.
     @State private var photo = 0
     @State private var viewingPhotos = false
+    @State private var viewingMap = false
     /// The widths of the list and of a section header in it, the difference
     /// being the sections' margins.
     @State private var listWidth: CGFloat = 0
@@ -712,11 +713,24 @@ struct OccurrenceDetail: View {
             }
             if let latitude = shown.latitude, let longitude = shown.longitude {
                 Section("Location") {
-                    PointMap(
-                        latitude: latitude, longitude: longitude,
-                        accuracyMeters: shown.uncertaintyMeters
-                    )
-                    .frame(height: 200)
+                    Button {
+                        viewingMap = true
+                    } label: {
+                        // The button, not the map's own view, takes the tap.
+                        PointMap(
+                            latitude: latitude, longitude: longitude,
+                            accuracyMeters: shown.uncertaintyMeters
+                        )
+                        .allowsHitTesting(false)
+                        .frame(height: 200)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    // The map's own parts can't be used here, being fixed.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Location map")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Shows the map full screen.")
                     .listRowInsets(EdgeInsets())
                     Text(
                         String(format: "%.5f, %.5f", latitude, longitude)
@@ -734,6 +748,14 @@ struct OccurrenceDetail: View {
         }
         .fullScreenCover(isPresented: $viewingPhotos) {
             PhotoViewer(urls: shown.imageUrls, page: $photo)
+        }
+        .fullScreenCover(isPresented: $viewingMap) {
+            if let latitude = shown.latitude, let longitude = shown.longitude {
+                LocationMap(
+                    latitude: latitude, longitude: longitude,
+                    accuracyMeters: shown.uncertaintyMeters
+                )
+            }
         }
     }
 
