@@ -1,0 +1,44 @@
+# With an iNaturalist account linked, a new observation can also be posted
+# there, which the user's preference turns on to start with.
+appId: ing.observ.app
+name: A new observation can also be posted to iNaturalist
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: '{"inat": {"login": "me_on_inat", "crosspost": true, "requirePhotos": false}}'
+- setLocation:
+    latitude: 37.8
+    longitude: -122.3
+- runFlow: ../subflows/launch-signed-in.yaml
+- runFlow: ../subflows/new-draft-without-photo.yaml
+# Wait for the location, which Upload needs.
+- extendedWaitUntil:
+    visible: .*37\.8.*
+    timeout: 10000
+# iOS title-cases it.
+- scrollUntilVisible:
+    element: Also [Pp]ost to iNaturalist
+# On Android the switch's row holds the label; on iOS the switch has it.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          checked: true
+          containsChild: Also post to iNaturalist
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible:
+          text: Also Post to iNaturalist
+          checked: true
+- tapOn: Upload
+- extendedWaitUntil:
+    visible: .*Unidentified.*
+    timeout: 10000
+- runScript:
+    file: ../scripts/expect-crossposted.js
+    env:
+      COUNT: '1'

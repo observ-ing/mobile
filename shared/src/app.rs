@@ -12,7 +12,10 @@ use facet::Facet;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    api::{self, MeResponse, Occurrence, OccurrenceList, SavedRecord, TaxaResponse},
+    api::{
+        self, InatAccount, MeResponse, Occurrence, OccurrenceList, Preferences, SavedRecord,
+        TaxaResponse,
+    },
     capabilities::{
         DelayOperation, FileOperation, FileResult, Fix, LocationOperation, current_location, delay,
         file_request,
@@ -137,6 +140,11 @@ pub enum Event {
         id: String,
         taxon: Option<TaxonPick>,
     },
+    /// Also post the new occurrence to iNaturalist, or not.
+    SetCrosspost {
+        id: String,
+        on: bool,
+    },
     /// Queue the draft for upload.
     SubmitDraft {
         id: String,
@@ -214,6 +222,12 @@ pub enum Event {
     #[serde(skip)]
     #[facet(skip)]
     GotMine(#[facet(opaque)] ApiResult<OccurrenceList>),
+    #[serde(skip)]
+    #[facet(skip)]
+    GotInatAccount(#[facet(opaque)] ApiResult<InatAccount>),
+    #[serde(skip)]
+    #[facet(skip)]
+    GotPreferences(#[facet(opaque)] ApiResult<Preferences>),
     #[serde(skip)]
     #[facet(skip)]
     GotTaxa {
@@ -307,6 +321,42 @@ pub struct Model {
     pub taxon_results: Vec<TaxonPick>,
     pub grid_size: GridSize,
     pub explore_mode: ExploreMode,
+    pub inat: Inat,
+}
+
+/// What the app knows of the user's iNaturalist account, which a new
+/// occurrence may also be posted to.
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub enum Inat {
+    /// Not loaded yet, or signed out.
+    #[default]
+    Unknown,
+    /// None linked, or the server doesn't post to iNaturalist.
+    Unlinked,
+    /// Linked, with the user's preference for new occurrences: posted, but
+    /// only with photos if `require_photos`.
+    Linked {
+        crosspost: bool,
+        require_photos: bool,
+    },
+}
+
+impl Inat {
+    /// Whether `draft` would be posted to iNaturalist, if it can be.
+    pub fn crosspost(self, draft: &Draft) -> Option<bool> {
+        let Self::Linked {
+            crosspost,
+            require_photos,
+        } = self
+        else {
+            return None;
+        };
+        if draft.remote_uri.is_some() || draft.deleting {
+            return None;
+        }
+        let default = crosspost && (!require_photos || !draft.photos.is_empty());
+        Some(draft.crosspost.unwrap_or(default))
+    }
 }
 
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -332,6 +382,11 @@ pub struct DraftView {
     pub event_date: Option<String>,
     pub remarks: String,
     pub taxon: Option<TaxonPick>,
+    /// It can also be posted to iNaturalist: it's new, and the user has
+    /// linked an account.
+    pub offers_crosspost: bool,
+    /// It would be posted to iNaturalist.
+    pub crosspost: bool,
     pub status: DraftStatus,
     pub can_submit: bool,
     /// Waiting for the device's location.
@@ -474,6 +529,7 @@ impl Model {
     fn sign_out(&mut self) -> Command<Effect, Event> {
         self.token = None;
         self.user = None;
+        self.inat = Inat::Unknown;
         self.mine.clear();
         let photos = self.sent.drain(..).flat_map(|s| s.photos).collect();
         let forget = Command::all([Self::delete_photos(photos), self.persist_sent()]);
@@ -957,6 +1013,7 @@ impl App for Observing {
                     deleting: false,
                     passthrough: Default::default(),
                     saved: None,
+                    crosspost: None,
                 });
                 let locate = if located.is_none() && use_device_location {
                     model.locating.push(id.clone());
@@ -1115,6 +1172,7 @@ impl App for Observing {
                 Command::all([model.persist_drafts(), render()])
             }
             Event::SetTaxon { id, taxon } => model.edit(&id, |draft| draft.taxon = taxon),
+            Event::SetCrosspost { id, on } => model.edit(&id, |draft| draft.crosspost = Some(on)),
             Event::SubmitDraft { id } => {
                 let Some(draft) = model.drafts.iter_mut().find(|d| d.id == id) else {
                     return Command::done();
@@ -1125,6 +1183,9 @@ impl App for Observing {
                     return Command::done();
                 }
                 draft.status = DraftStatus::Queued;
+                // It's posted to iNaturalist or not as it was when queued,
+                // whatever happens to the preference before it uploads.
+                draft.crosspost = model.inat.crosspost(draft);
                 // Uploading saves it too.
                 let removed = if draft.deleting { vec![] } else { draft.save() };
                 let sync = model.sync();
@@ -1140,6 +1201,7 @@ impl App for Observing {
                 for draft in &mut model.drafts {
                     if draft.status == DraftStatus::Editing && draft.can_submit() {
                         draft.status = DraftStatus::Queued;
+                        draft.crosspost = model.inat.crosspost(draft);
                         removed.extend(draft.save());
                     }
                 }
@@ -1364,7 +1426,40 @@ impl App for Observing {
                 } else {
                     Command::done()
                 };
-                Command::all([model.sync(), reload, render()])
+                let inat = model.get(
+                    format!("{}/api/inat/account", model.base_url),
+                    Event::GotInatAccount,
+                );
+                Command::all([model.sync(), reload, inat, render()])
+            }
+            Event::GotInatAccount(Ok(InatAccount {
+                enabled: true,
+                login: Some(_),
+            })) => model.get(
+                format!("{}/api/user/preferences", model.base_url),
+                Event::GotPreferences,
+            ),
+            // None linked, or a server that doesn't post to iNaturalist,
+            // which answers 404, or one that can't be reached: nothing is
+            // offered.
+            Event::GotInatAccount(_) => {
+                model.inat = Inat::Unlinked;
+                render()
+            }
+            Event::GotPreferences(result) => {
+                // Unset, posting is off and needs photos, as on the web.
+                let preferences = result.ok();
+                model.inat = Inat::Linked {
+                    crosspost: preferences
+                        .as_ref()
+                        .and_then(|p| p.crosspost_inaturalist)
+                        .unwrap_or(false),
+                    require_photos: preferences
+                        .as_ref()
+                        .and_then(|p| p.crosspost_inaturalist_require_photos)
+                        .unwrap_or(true),
+                };
+                render()
             }
             Event::GotUser(Ok(MeResponse { user: None }) | Err(ApiError::Unauthorized)) => {
                 Command::all([model.sign_out(), render()])
@@ -1620,6 +1715,8 @@ impl App for Observing {
                     event_date: d.event_date.clone(),
                     remarks: d.remarks.clone(),
                     taxon: d.taxon.clone(),
+                    offers_crosspost: model.inat.crosspost(d).is_some(),
+                    crosspost: model.inat.crosspost(d).unwrap_or(false),
                     status: d.status.clone(),
                     can_submit: d.can_submit(),
                     locating: model.locating.contains(&d.id),

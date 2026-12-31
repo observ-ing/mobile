@@ -128,6 +128,10 @@ pub struct Draft {
     /// goes back to. `None` until then, when discarding drops the draft.
     #[serde(default)]
     pub saved: Option<Checkpoint>,
+    /// Whether a new occurrence is also posted to iNaturalist, as the user
+    /// chose or as it was when queued. `None` follows the user's preference.
+    #[serde(default)]
+    pub crosspost: Option<bool>,
 }
 
 /// The fields of a draft that editing changes, as they were at a save.
@@ -140,6 +144,8 @@ pub struct Checkpoint {
     pub event_date: Option<String>,
     pub remarks: String,
     pub taxon: Option<TaxonPick>,
+    #[serde(default)]
+    pub crosspost: Option<bool>,
     /// The draft's status before the changes since, which editing sets to
     /// `Editing`: queued, or rejected with the server's reason.
     pub status: DraftStatus,
@@ -180,6 +186,7 @@ impl Draft {
             event_date: self.event_date.clone(),
             remarks: self.remarks.clone(),
             taxon: self.taxon.clone(),
+            crosspost: self.crosspost,
             status: self.status.clone(),
         }
     }
@@ -209,6 +216,7 @@ impl Draft {
         self.event_date = saved.event_date.clone();
         self.remarks = saved.remarks.clone();
         self.taxon = saved.taxon.clone();
+        self.crosspost = saved.crosspost;
         self.status = saved.status.clone();
         self.saved = Some(saved);
         added

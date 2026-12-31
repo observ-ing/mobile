@@ -15,6 +15,27 @@ pub struct MeResponse {
     pub user: Option<User>,
 }
 
+/// The answer to `GET /api/inat/account`.
+#[derive(Deserialize, Debug)]
+pub struct InatAccount {
+    /// Whether the server posts to iNaturalist at all.
+    pub enabled: bool,
+    /// The linked account's login, if one is linked.
+    #[serde(default)]
+    pub login: Option<String>,
+}
+
+/// The parts of `GET /api/user/preferences` this app uses. Unset ones are
+/// null.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    #[serde(default)]
+    pub crosspost_inaturalist: Option<bool>,
+    #[serde(default)]
+    pub crosspost_inaturalist_require_photos: Option<bool>,
+}
+
 /// The answer to creating or updating a record.
 #[derive(Deserialize, Debug)]
 pub struct SavedRecord {
@@ -189,6 +210,7 @@ impl Occurrence {
                 external_records: self.external_records.clone(),
             },
             saved: None,
+            crosspost: None,
         }
     }
 
@@ -352,6 +374,14 @@ pub fn occurrence_body(draft: &Draft) -> Option<String> {
         }
     };
     put("uri", draft.remote_uri.as_ref().map(|u| json!(u)));
+    // Only a new occurrence is posted to iNaturalist from here.
+    put(
+        "crosspostToInaturalist",
+        draft
+            .crosspost
+            .filter(|_| draft.remote_uri.is_none())
+            .map(|c| json!(c)),
+    );
     put(
         "coordinateUncertaintyInMeters",
         draft.uncertainty_meters.map(|u| json!(u)),
