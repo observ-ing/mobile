@@ -204,6 +204,10 @@ pub struct Seed {
     /// `POST /fake/pages`, so a test can act while the page loads.
     #[serde(default)]
     pub hold_pages: bool,
+    /// Save this many creates but answer them with a 504, as a proxy does
+    /// when it gives up waiting, so a test can try one again.
+    #[serde(default)]
+    pub lose_answers: u32,
 }
 
 #[derive(Deserialize, Debug)]
@@ -268,6 +272,7 @@ impl Seed {
             ],
             hold_indexing: false,
             hold_pages: false,
+            lose_answers: 0,
         }
     }
 }
@@ -282,12 +287,15 @@ struct World {
     held_deletions: Vec<String>,
     hold_indexing: bool,
     revisions: u32,
+    /// How many more creates to answer with a 504.
+    lose_answers: u32,
 }
 
 impl World {
     fn from_seed(seed: &Seed) -> Self {
         let mut world = Self {
             hold_indexing: seed.hold_indexing,
+            lose_answers: seed.lose_answers,
             ..Self::default()
         };
         for s in &seed.occurrences {
@@ -597,6 +605,8 @@ async fn taxa_search(Query(query): Query<TaxaQuery>) -> Json<Value> {
 #[serde(rename_all = "camelCase")]
 struct Write {
     uri: Option<String>,
+    /// On a create, the record key the client chose.
+    rkey: Option<String>,
     latitude: f64,
     longitude: f64,
     coordinate_uncertainty_in_meters: Option<i64>,
@@ -665,21 +675,40 @@ async fn create(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
     };
     let mut world = fake.world.lock().unwrap();
     let cid = world.next_cid();
+    let rkey = write
+        .rkey
+        .clone()
+        .unwrap_or_else(|| format!("created{}", world.revisions));
+    let uri = format!("at://{USER_DID}/{COLLECTION}/{rkey}");
+    // As at the appview, a create under a key already used is a retry of one
+    // that got through, and applies to the occurrence there.
+    let (created_at, images, identification) = match world.latest(&uri) {
+        Some(existing) => (
+            existing.created_at.clone(),
+            existing.images.clone(),
+            existing.identification.clone(),
+        ),
+        None => ("2026-11-16T12:00:00Z".into(), Vec::new(), None),
+    };
     let occurrence = Occurrence {
-        uri: format!("at://{USER_DID}/{COLLECTION}/created{}", world.revisions),
+        uri,
         cid,
         observer: USER_DID,
-        identification: write.identification(),
-        created_at: "2026-11-16T12:00:00Z".into(),
+        identification: write.identification().or(identification),
+        created_at,
         event_date: write.event_date,
         latitude: write.latitude,
         longitude: write.longitude,
         uncertainty_meters: write.coordinate_uncertainty_in_meters,
         remarks: write.occurrence_remarks,
-        images: Vec::new(),
+        images,
     };
     let response = saved(&occurrence);
     world.save(occurrence);
+    if world.lose_answers > 0 {
+        world.lose_answers -= 1;
+        return StatusCode::GATEWAY_TIMEOUT.into_response();
+    }
     response.into_response()
 }
 

@@ -70,6 +70,32 @@
         ]
       }
     },
+    "/api/csp-report": {
+      "post": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Receive a CSP violation report.",
+        "description": "Accepts both the legacy `report-uri` body (`application/csp-report`, one\n`{\"csp-report\": {...}}` object) and the Reporting API body\n(`application/reports+json`, an array of reports). Each violation is\nlogged; nothing is stored.",
+        "operationId": "csp_report",
+        "requestBody": {
+          "description": "A CSP violation report, as the browser sends it",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The report was received"
+          }
+        }
+      }
+    },
     "/api/feeds/explore": {
       "get": {
         "tags": [
@@ -902,7 +928,7 @@
           "occurrences"
         ],
         "summary": "Create an occurrence.",
-        "description": "Uploads any images to the caller's PDS, writes the occurrence record (plus\nremark records for any notes), and, when `scientificName` is given, the\nobserver's own identification. The occurrence shows up in feeds once the\nrecord reaches the firehose and is indexed.",
+        "description": "Uploads any images to the caller's PDS, writes the occurrence record (plus\nremark records for any notes), and, when `scientificName` is given, the\nobserver's own identification. The occurrence shows up in feeds once the\nrecord reaches the firehose and is indexed. With `duplicateOf`, it shares\nphotos with one of the caller's existing occurrences instead of copying\nthem.\n\nWith an `rkey` the caller's repo already holds, the request is a retry:\nit is applied to the existing occurrence like an edit, so the occurrence\nends up matching the request, and nothing is created twice. Photos already\non the occurrence are recognized by content and not uploaded again.",
         "operationId": "create_occurrence",
         "requestBody": {
           "content": {
@@ -937,6 +963,36 @@
           },
           "401": {
             "description": "Not signed in, or the session expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`duplicateOf` names someone else's occurrence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`duplicateOf` names an occurrence that isn't indexed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A retry's occurrence changed while it was being applied",
             "content": {
               "application/json": {
                 "schema": {
@@ -1513,6 +1569,16 @@
               }
             }
           },
+          "400": {
+            "description": "The crop box is invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not signed in",
             "content": {
@@ -1762,7 +1828,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "GBIF taxon id (`gbif:2878688` or `2878688`), or a scientific name",
+            "description": "GBIF taxon id (`gbif:2878688` or `2878688`), Catalogue of Life id (`col:4QHKG`), or a scientific name",
             "required": true,
             "schema": {
               "type": "string"
@@ -1805,7 +1871,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "GBIF taxon id (`gbif:2878688` or `2878688`), or a scientific name",
+            "description": "GBIF taxon id (`gbif:2878688` or `2878688`), Catalogue of Life id (`col:4QHKG`), or a scientific name",
             "required": true,
             "schema": {
               "type": "string"
@@ -1912,6 +1978,7 @@
           "taxonomy"
         ],
         "summary": "List a taxon's child taxa.",
+        "description": "One page of children in the taxonomy's order. The `X-Has-More` header\nsays whether there are more to fetch at `offset + limit`; a page can\nhold fewer than `limit` children (unaccepted and duplicate names are\ndropped) even when there are.",
         "operationId": "get_children_by_kingdom_name",
         "parameters": [
           {
@@ -1931,11 +1998,43 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "How many children to skip, in the taxonomy's order.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size. Values above 100 are clamped.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20,
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Up to 20 children; empty if none were found",
+            "description": "A page of children; empty if none were found",
+            "headers": {
+              "X-Has-More": {
+                "schema": {
+                  "type": "boolean"
+                },
+                "description": "Whether there are children past this page"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3074,6 +3173,30 @@
               "null"
             ],
             "description": "Also post the occurrence to the user's linked iNaturalist account.\nClients decide this from the user's preferences; the server doesn't\nfall back to them. Ignored without a linked account, or when\n`externalRecords` already names an iNaturalist observation."
+          },
+          "duplicateOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "AT URI of one of the caller's own occurrences that this one duplicates:\nanother organism in the same photos, seen at the same time and place.\nThe new record points at the source's existing media records rather\nthan uploading copies of them. Which of those photos it keeps, and\nwhere `images` go among them, is `photoOrder`; without one, it keeps\nall of them, followed by `images`."
+          },
+          "photoOrder": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PhotoOrderEntry"
+            },
+            "description": "The new occurrence's photos, in order: each entry is one of the\n`duplicateOf` occurrence's photos, by blob CID, or one of `images`, by\nindex. Every entry of `images` must appear in it exactly once."
+          },
+          "rkey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Record key for the new occurrence, a TID the client chose once for\nthis draft and sends on every attempt to create it. When the caller's\nrepo already holds an occurrence at this key (an earlier attempt got\nthrough, though its response never arrived), the request is applied to\nthat occurrence instead of creating another. Omitted, the server\nchooses a key."
           }
         }
       },
@@ -3185,6 +3308,16 @@
             "type": "string"
           }
         }
+      },
+      "EvidenceField": {
+        "type": "string",
+        "description": "A part of an occurrence that an identification relies on.",
+        "enum": [
+          "eventDate",
+          "location",
+          "organismQuantity",
+          "photos"
+        ]
       },
       "ExploreFeedResponse": {
         "type": "object",
@@ -3413,6 +3546,16 @@
             "properties": {
               "identifier": {
                 "$ref": "#/components/schemas/Profile"
+              },
+              "changedSinceId": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/EvidenceField"
+                },
+                "description": "What the observer has changed on the occurrence since the version this\nidentification was based on. Empty when nothing it relies on changed;\nabsent when that isn't known."
               }
             }
           }
@@ -3574,6 +3717,17 @@
             ],
             "description": "Maximum number of suggestions to return.",
             "minimum": 0
+          },
+          "crop": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpeciesIdCrop",
+                "description": "Region of the image to identify, e.g. the organism the user boxed.\nWhen absent the whole image is used."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "live": {
             "type": "boolean",
@@ -4460,6 +4614,34 @@
           }
         }
       },
+      "SpeciesIdCrop": {
+        "type": "object",
+        "description": "A rectangle within the image, in fractions of its width and height\n(0.0–1.0) with the origin at the top-left, measured on the image as\ndisplayed (after EXIF orientation).",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "format": "double"
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          },
+          "width": {
+            "type": "number",
+            "format": "double"
+          },
+          "height": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "SpeciesIdStatus": {
         "type": "object",
         "description": "Warm/cold state of a species-id service, as reported to the frontend.",
@@ -4585,7 +4767,7 @@
               "string",
               "null"
             ],
-            "description": "Stable URI for this taxon (e.g. `https://www.gbif.org/species/{key}`),\nsuitable for Darwin Core dwc:taxonID. `None` when GBIF didn't supply a\nbackbone key. Distinct from `id`, which is a path-based slug used for\nin-app taxon navigation."
+            "description": "Stable URI for this taxon (`https://www.gbif.org/species/{key}` or\n`https://www.catalogueoflife.org/data/taxon/{id}`), suitable for\nDarwin Core dwc:taxonID. `None` when GBIF didn't supply a backbone\nkey. Distinct from `id`, which is a path-based slug used for\nin-app taxon navigation."
           },
           "scientificName": {
             "type": "string"
@@ -4722,6 +4904,13 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "taxonId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable URI for this taxon, suitable for Darwin Core dwc:taxonID: a\nGBIF species URI or a Catalogue of Life taxon URI. Like\n[`TaxonResult::taxon_id`], distinct from the path-based `id`."
           },
           "scientificName": {
             "type": "string"
@@ -5154,6 +5343,13 @@
               "null"
             ],
             "description": "Whether that default applies only to observations with photos."
+          },
+          "scientificNameFirst": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether taxon names show the scientific name first."
           }
         }
       },
@@ -5231,6 +5427,13 @@
               "null"
             ],
             "description": "Whether that default applies only to observations with photos. Null\nmeans the user never chose, which clients treat as on."
+          },
+          "scientificNameFirst": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether taxon names show the scientific name first. Null means the\nuser never chose, which clients treat as false: common name first."
           }
         }
       },
