@@ -230,6 +230,64 @@ async fn writes_need_a_token_and_the_users_own_occurrence() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+const RKEY: &str = "3n252ecvddasb";
+
+/// Create an occurrence with these remarks, under `rkey` if given.
+async fn create(app: &Router, rkey: Option<&str>, remarks: &str) -> (StatusCode, Value) {
+    let mut body = json!({"latitude": 37.8, "longitude": -122.25, "occurrenceRemarks": remarks});
+    if let Some(rkey) = rkey {
+        body["rkey"] = json!(rkey);
+    }
+    send(app, Method::POST, "/api/occurrences", Some(body)).await
+}
+
+#[tokio::test]
+async fn a_create_is_saved_under_the_key_the_client_chose() {
+    let app = router(Seed::default());
+    let (status, saved) = create(&app, Some(RKEY), "first").await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let uri = format!("at://{USER_DID}/bio.lexicons.temp.v0-1.occurrence/{RKEY}");
+    assert_eq!(saved["uri"], uri);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore), vec![uri.as_str()]);
+}
+
+#[tokio::test]
+async fn a_create_with_a_key_already_used_applies_to_that_occurrence() {
+    let app = router(Seed::default());
+    let (_, first) = create(&app, Some(RKEY), "first").await;
+    let (status, again) = create(&app, Some(RKEY), "again").await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["uri"], first["uri"]);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 1);
+    assert_eq!(explore["occurrences"][0]["occurrenceRemarks"], "again");
+
+    // Without a key, each create is another occurrence.
+    for _ in 0..2 {
+        create(&app, None, "keyless").await;
+    }
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 3);
+}
+
+#[tokio::test]
+async fn a_create_whose_answer_is_lost_is_still_saved() {
+    let app = router(Seed {
+        lose_answers: 1,
+        ..Seed::default()
+    });
+    let (status, _) = create(&app, Some(RKEY), "first").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 1);
+
+    let (status, _) = create(&app, Some(RKEY), "first").await;
+    assert_eq!(status, StatusCode::OK);
+    let explore = get(&app, "/api/feeds/explore").await;
+    assert_eq!(uris(&explore).len(), 1);
+}
+
 #[tokio::test]
 async fn explore_filters_by_observer_and_taxon() {
     let app = router(Seed::sample());

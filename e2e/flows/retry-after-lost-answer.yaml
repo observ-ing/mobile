@@ -1,0 +1,38 @@
+# An upload the server saved, though its answer never reached the app, can
+# be tried again without making a second observation.
+appId: ing.observ.app
+name: Trying an upload again after a lost answer doesn't duplicate it
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: '{"loseAnswers": 1}'
+- setLocation:
+    latitude: 37.8
+    longitude: -122.3
+- runFlow: ../subflows/launch-signed-in.yaml
+- runFlow: ../subflows/new-draft-without-photo.yaml
+# Wait for the location, which Upload needs.
+- extendedWaitUntil:
+    visible: .*37\.8.*
+    timeout: 10000
+- tapOn: Save
+- tapOn: 1 to upload
+# iOS title-cases it.
+- tapOn: Upload [Aa]ll
+- extendedWaitUntil:
+    visible: Server error 504\.
+    timeout: 10000
+- runScript:
+    file: ../scripts/expect-occurrences.js
+    env:
+      COUNT: '1'
+- tapOn: Server error 504\.
+- tapOn: Upload
+- extendedWaitUntil:
+    notVisible: 1 to upload
+    timeout: 10000
+- runScript:
+    file: ../scripts/expect-occurrences.js
+    env:
+      COUNT: '1'
