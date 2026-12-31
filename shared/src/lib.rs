@@ -4,6 +4,7 @@ pub mod capabilities;
 pub mod ffi;
 pub mod model;
 pub mod names;
+mod tid;
 
 #[cfg(test)]
 mod tests;
