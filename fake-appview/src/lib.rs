@@ -19,6 +19,9 @@
 //!   held, and any made after.
 //! - `GET /fake/state` shows what is indexed and what is held.
 //!
+//! Creates asked to be posted to iNaturalist are listed in `/fake/state`,
+//! and the account they would go to is seeded (see [`SeedInat`]).
+//!
 //! Photos sent with a write are accepted and dropped. Occurrences have only
 //! the photos they were seeded with, all the same picture, served under
 //! `/media/blob`.
@@ -208,6 +211,22 @@ pub struct Seed {
     /// when it gives up waiting, so a test can try one again.
     #[serde(default)]
     pub lose_answers: u32,
+    /// The user's linked iNaturalist account, if any.
+    #[serde(default)]
+    pub inat: Option<SeedInat>,
+}
+
+/// A linked iNaturalist account and the preferences for posting to it.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeedInat {
+    pub login: String,
+    /// Whether new observations are posted by default; unset is null.
+    #[serde(default)]
+    pub crosspost: Option<bool>,
+    /// Whether that default needs photos; unset is null.
+    #[serde(default)]
+    pub require_photos: Option<bool>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -272,6 +291,7 @@ impl Seed {
             ],
             hold_indexing: false,
             hold_pages: false,
+            inat: None,
             lose_answers: 0,
         }
     }
@@ -287,6 +307,9 @@ struct World {
     held_deletions: Vec<String>,
     hold_indexing: bool,
     revisions: u32,
+    inat: Option<SeedInat>,
+    /// URIs of the occurrences created with `crosspostToInaturalist`.
+    crossposted: Vec<String>,
     /// How many more creates to answer with a 504.
     lose_answers: u32,
 }
@@ -295,6 +318,7 @@ impl World {
     fn from_seed(seed: &Seed) -> Self {
         let mut world = Self {
             hold_indexing: seed.hold_indexing,
+            inat: seed.inat.clone(),
             lose_answers: seed.lose_answers,
             ..Self::default()
         };
@@ -389,6 +413,8 @@ pub fn router(seed: Seed) -> Router {
         .route("/api/profiles/{did}/feed", get(profile_feed))
         .route("/api/occurrences/bbox", get(bbox))
         .route("/api/taxa/search", get(taxa_search))
+        .route("/api/inat/account", get(inat_account))
+        .route("/api/user/preferences", get(preferences))
         .route("/api/occurrences", post(create).put(update))
         .route("/api/occurrences/{uri}", delete(remove))
         .route("/media/blob/{did}/{cid}", get(photo))
@@ -454,7 +480,10 @@ async fn explore(
     Query(query): Query<ExploreQuery>,
 ) -> Json<Value> {
     let origin = origin(&headers);
-    let offset: usize = query.cursor.as_deref().map_or(0, |c| c.parse().unwrap_or(0));
+    let offset: usize = query
+        .cursor
+        .as_deref()
+        .map_or(0, |c| c.parse().unwrap_or(0));
     if offset > 0 {
         // Fails only if the sender is gone, which it can't be while serving.
         let _ = fake.pages.subscribe().wait_for(|answered| *answered).await;
@@ -605,6 +634,8 @@ async fn taxa_search(Query(query): Query<TaxaQuery>) -> Json<Value> {
 #[serde(rename_all = "camelCase")]
 struct Write {
     uri: Option<String>,
+    /// On a create, also post it to iNaturalist.
+    crosspost_to_inaturalist: Option<bool>,
     /// On a create, the record key the client chose.
     rkey: Option<String>,
     latitude: f64,
@@ -703,6 +734,11 @@ async fn create(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
         remarks: write.occurrence_remarks,
         images,
     };
+    // As at the appview, queueing one already queued does nothing.
+    if write.crosspost_to_inaturalist == Some(true) && !world.crossposted.contains(&occurrence.uri)
+    {
+        world.crossposted.push(occurrence.uri.clone());
+    }
     let response = saved(&occurrence);
     world.save(occurrence);
     if world.lose_answers > 0 {
@@ -710,6 +746,23 @@ async fn create(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Respons
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     response.into_response()
+}
+
+async fn inat_account(State(fake): Shared) -> Json<Value> {
+    let world = fake.world.lock().unwrap();
+    let login = world.inat.as_ref().map(|i| i.login.clone());
+    Json(json!({"enabled": true, "login": login, "linkedAt": null}))
+}
+
+async fn preferences(State(fake): Shared) -> Json<Value> {
+    let world = fake.world.lock().unwrap();
+    let inat = world.inat.as_ref();
+    Json(json!({
+        "defaultLicense": null,
+        "basemap": null,
+        "crosspostInaturalist": inat.and_then(|i| i.crosspost),
+        "crosspostInaturalistRequirePhotos": inat.and_then(|i| i.require_photos),
+    }))
 }
 
 async fn update(State(fake): Shared, headers: HeaderMap, body: Bytes) -> Response {
@@ -829,6 +882,7 @@ async fn state(State(fake): Shared, headers: HeaderMap) -> Json<Value> {
         "indexed": json(&world.indexed),
         "held": json(&world.held),
         "heldDeletions": world.held_deletions,
+        "crossposted": world.crossposted,
     }))
 }
 

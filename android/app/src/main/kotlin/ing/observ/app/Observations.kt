@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +65,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -115,6 +117,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -739,6 +742,22 @@ fun DraftScreen(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                if (draft.offersCrosspost) {
+                    SectionCard {
+                        ListItem(
+                            trailingContent = {
+                                Switch(checked = draft.crosspost, onCheckedChange = null)
+                            },
+                            colors = rowColors,
+                            modifier = Modifier.toggleable(
+                                value = draft.crosspost,
+                                enabled = !uploading,
+                                role = Role.Switch,
+                                onValueChange = { core.update(Event.SetCrosspost(id, it)) },
+                            ),
+                        ) { Text("Also post to iNaturalist") }
+                    }
                 }
                 (draft.status as? DraftStatus.Failed)?.let {
                     SectionCard(Modifier.padding(16.dp)) {
