@@ -269,7 +269,9 @@ struct PointMap: UIViewRepresentable {
         // A map the user has moved before it finished loading stays where
         // they moved it.
         func mapView(
-            _ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason
+            _ mapView: MLNMapView,
+            regionWillChangeWith reason: MLNCameraChangeReason,
+            animated: Bool
         ) {
             if !reason.subtracting(.programmatic).isEmpty { framed = true }
         }
