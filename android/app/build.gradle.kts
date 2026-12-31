@@ -38,6 +38,12 @@ android {
         compose = true
         buildConfig = true
     }
+    // The map styles the app ships, which the iOS app shares.
+    sourceSets {
+        getByName("main") {
+            assets.directories.add("../../maps")
+        }
+    }
 }
 
 dependencies {

@@ -125,6 +125,8 @@ private const val EXPLORE_ROUTE = "explore"
 private const val OCCURRENCE_ROUTE = "occurrence?uri={uri}"
 /** `new` marks a new observation just started, shown as a full-screen dialog. */
 private const val DRAFT_ROUTE = "draft/{id}?new={new}"
+/** Coordinates as text, since a float argument would round them. */
+private const val MAP_ROUTE = "map?latitude={latitude}&longitude={longitude}&accuracy={accuracy}"
 
 /** The app's screens. [shared] photos, from another app, start a new observation. */
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -232,6 +234,23 @@ private fun Screens(core: Core, navigation: NavHostController) {
         composable("draft/{id}/location") { entry ->
             LocationScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
         }
+        composable(
+            MAP_ROUTE,
+            arguments = listOf("latitude", "longitude", "accuracy").map {
+                navArgument(it) {
+                    type = NavType.StringType
+                    nullable = true
+                }
+            },
+        ) { entry ->
+            val arguments = entry.arguments
+            LocationMapScreen(
+                navigation,
+                arguments?.getString("latitude")?.toDoubleOrNull() ?: 0.0,
+                arguments?.getString("longitude")?.toDoubleOrNull() ?: 0.0,
+                arguments?.getString("accuracy")?.toIntOrNull(),
+            )
+        }
     }
 }
 
@@ -243,6 +262,12 @@ private fun AnimatedVisibilityScope.Transitioning(content: @Composable () -> Uni
 fun NavHostController.openOccurrence(uri: String) = navigate("occurrence?uri=${Uri.encode(uri)}")
 
 fun NavHostController.openDraft(id: String) = navigate("draft/$id")
+
+/** Show a location, and how accurate it is if known, on a full-screen map. */
+fun NavHostController.openMap(latitude: Double, longitude: Double, accuracyMeters: Int?) {
+    val accuracy = accuracyMeters?.let { "&accuracy=$it" }.orEmpty()
+    navigate("map?latitude=$latitude&longitude=$longitude$accuracy")
+}
 
 /** Open a new observation just started, as a full-screen dialog. */
 fun NavHostController.openNewDraft(id: String) = navigate("draft/$id?new=true")

@@ -1,0 +1,18 @@
+# Check that the full-screen map's STYLE (Map or Satellite) is the one
+# chosen. On Android the segment holding the label is the one checked.
+appId: ing.observ.app
+---
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          checked: true
+          containsChild: ${STYLE}
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - assertVisible:
+          text: ${STYLE}
+          selected: true

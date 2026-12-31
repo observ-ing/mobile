@@ -17,6 +17,9 @@ targets:
     sources:
       - path: Observing
       - path: Common
+      # The map styles the app ships, which the Android app shares.
+      - path: ../maps
+        buildPhase: resources
     dependencies:
       - package: Shared
       - package: SharedTypes

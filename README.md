@@ -17,6 +17,7 @@ https://github.com/observ-ing/core, but I figured I'd share what I've got.
 - `ios/`: SwiftUI shell. `Observing/Core.swift` carries out the effects.
   `ShareExtension/` puts the app in other apps' share sheets.
 - `android/`: Compose shell. `app/.../Core.kt` carries out the effects.
+- `maps/`: map styles both apps ship, such as the satellite imagery.
 - `fake-appview/`: a stand-in for the observ.ing server, for end-to-end tests.
 - `e2e/`: end-to-end [Maestro](https://maestro.dev) flows that drive the apps.
 

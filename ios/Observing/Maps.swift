@@ -9,6 +9,10 @@ enum MapStyle {
         return URL(string: "https://basemaps.cartocdn.com/gl/\(name)-gl-style/style.json")!
     }
 
+    /// Esri's World Imagery, shipped with the app from the top-level maps
+    /// folder.
+    static let satellite = Bundle.main.url(forResource: "satellite", withExtension: "json")!
+
     /// Let the map keep more of the tiles it has shown, so places already
     /// looked at still draw offline.
     static func enlargeTileCache() {
@@ -199,19 +203,29 @@ struct LocateButton: View {
     }
 }
 
-/// A small, fixed map with one pin, and how accurate its location is.
+/// A map with one pin, and how accurate its location is: by default a small
+/// one that stays as it is, else one that can be moved.
 struct PointMap: UIViewRepresentable {
     let latitude: Double
     let longitude: Double
     let accuracyMeters: Int32?
+    var interactive = false
+    /// How far in to show the pin, or less if need be to show all of its
+    /// accuracy.
+    var zoomLevel: Double = 12
+    var satellite = false
     @Environment(\.colorScheme) private var colorScheme
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    private var styleURL: URL {
+        satellite ? MapStyle.satellite : MapStyle.url(dark: colorScheme == .dark)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(zoomLevel: zoomLevel) }
 
     func makeUIView(context: Context) -> MLNMapView {
-        let map = MLNMapView(frame: .zero, styleURL: MapStyle.url(dark: colorScheme == .dark))
+        let map = MLNMapView(frame: .zero, styleURL: styleURL)
         map.delegate = context.coordinator
-        map.isUserInteractionEnabled = false
+        map.isUserInteractionEnabled = interactive
         let pin = MLNPointAnnotation()
         pin.coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         context.coordinator.circle = accuracyMeters.map {
@@ -219,22 +233,28 @@ struct PointMap: UIViewRepresentable {
         }
         if let circle = context.coordinator.circle { map.addAnnotation(circle) }
         map.addAnnotation(pin)
-        map.setCenter(pin.coordinate, zoomLevel: 12, animated: false)
+        map.setCenter(pin.coordinate, zoomLevel: zoomLevel, animated: false)
         return map
     }
 
-    func updateUIView(_ map: MLNMapView, context: Context) {}
+    // A new style keeps the pin and circle, which are annotations.
+    func updateUIView(_ map: MLNMapView, context: Context) {
+        if map.styleURL != styleURL { map.styleURL = styleURL }
+    }
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
+        let zoomLevel: Double
         var circle: AccuracyCircle?
         private var framed = false
+
+        init(zoomLevel: Double) { self.zoomLevel = zoomLevel }
 
         // Framing the circle needs the map's size, which it has only once
         // laid out.
         func mapViewDidFinishLoadingMap(_ mapView: MLNMapView) {
             guard !framed else { return }
             framed = true
-            mapView.frame(mapView.centerCoordinate, showing: circle, zoomLevel: 12)
+            mapView.frame(mapView.centerCoordinate, showing: circle, zoomLevel: zoomLevel)
         }
 
         func mapView(_ mapView: MLNMapView, fillColorForPolygonAnnotation annotation: MLNPolygon)
@@ -245,6 +265,41 @@ struct PointMap: UIViewRepresentable {
 
         func mapView(_ mapView: MLNMapView, alphaForShapeAnnotation annotation: MLNShape)
             -> CGFloat { annotation is MLNPolygon ? AccuracyStyle.alpha : 1 }
+    }
+}
+
+/// Where an occurrence was, with how accurate that is, on a map that fills
+/// the screen and shows the basemap or satellite imagery.
+struct LocationMap: View {
+    @Environment(\.dismiss) private var dismiss
+    let latitude: Double
+    let longitude: Double
+    let accuracyMeters: Int32?
+    @State private var satellite = false
+
+    var body: some View {
+        NavigationStack {
+            PointMap(
+                latitude: latitude, longitude: longitude, accuracyMeters: accuracyMeters,
+                interactive: true, zoomLevel: 15, satellite: satellite
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle("Location")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Picker("Map Style", selection: $satellite) {
+                        Text("Map").tag(false)
+                        Text("Satellite").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            }
+        }
     }
 }
 
