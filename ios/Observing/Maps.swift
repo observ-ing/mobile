@@ -220,14 +220,19 @@ struct PointMap: UIViewRepresentable {
         satellite ? MapStyle.satellite : MapStyle.url(dark: colorScheme == .dark)
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(zoomLevel: zoomLevel) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            pin: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+            zoomLevel: zoomLevel
+        )
+    }
 
     func makeUIView(context: Context) -> MLNMapView {
         let map = MLNMapView(frame: .zero, styleURL: styleURL)
         map.delegate = context.coordinator
         map.isUserInteractionEnabled = interactive
         let pin = MLNPointAnnotation()
-        pin.coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        pin.coordinate = context.coordinator.pin
         context.coordinator.circle = accuracyMeters.map {
             AccuracyCircle.around(pin.coordinate, meters: $0)
         }
@@ -243,18 +248,30 @@ struct PointMap: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
+        let pin: CLLocationCoordinate2D
         let zoomLevel: Double
         var circle: AccuracyCircle?
         private var framed = false
 
-        init(zoomLevel: Double) { self.zoomLevel = zoomLevel }
+        init(pin: CLLocationCoordinate2D, zoomLevel: Double) {
+            self.pin = pin
+            self.zoomLevel = zoomLevel
+        }
 
         // Framing the circle needs the map's size, which it has only once
         // laid out.
         func mapViewDidFinishLoadingMap(_ mapView: MLNMapView) {
             guard !framed else { return }
             framed = true
-            mapView.frame(mapView.centerCoordinate, showing: circle, zoomLevel: zoomLevel)
+            mapView.frame(pin, showing: circle, zoomLevel: zoomLevel)
+        }
+
+        // A map the user has moved before it finished loading stays where
+        // they moved it.
+        func mapView(
+            _ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason
+        ) {
+            if !reason.subtracting(.programmatic).isEmpty { framed = true }
         }
 
         func mapView(_ mapView: MLNMapView, fillColorForPolygonAnnotation annotation: MLNPolygon)

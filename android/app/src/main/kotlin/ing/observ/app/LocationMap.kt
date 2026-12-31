@@ -49,7 +49,7 @@ fun LocationMapScreen(
             TopAppBar(
                 title = { Text("Location") },
                 navigationIcon = {
-                    IconButton(onClick = { navigation.popBackStack() }) {
+                    IconButton(onClick = { navigation.closeMap() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 },

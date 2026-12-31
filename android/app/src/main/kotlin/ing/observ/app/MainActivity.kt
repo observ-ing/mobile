@@ -266,7 +266,8 @@ fun NavHostController.openDraft(id: String) = navigate("draft/$id")
 /** Show a location, and how accurate it is if known, on a full-screen map. */
 fun NavHostController.openMap(latitude: Double, longitude: Double, accuracyMeters: Int?) {
     val accuracy = accuracyMeters?.let { "&accuracy=$it" }.orEmpty()
-    navigate("map?latitude=$latitude&longitude=$longitude$accuracy")
+    // Once, however many times the map is tapped before it opens.
+    navigate("map?latitude=$latitude&longitude=$longitude$accuracy") { launchSingleTop = true }
 }
 
 /** Open a new observation just started, as a full-screen dialog. */
@@ -279,6 +280,8 @@ fun NavHostController.openNewDraft(id: String) = navigate("draft/$id?new=true")
 fun NavHostController.closeOccurrence() = popBackStack(OCCURRENCE_ROUTE, inclusive = true)
 
 fun NavHostController.closeDraft() = popBackStack(DRAFT_ROUTE, inclusive = true)
+
+fun NavHostController.closeMap() = popBackStack(MAP_ROUTE, inclusive = true)
 
 private fun NavBackStackEntry.isNewDraft() =
     destination.route == DRAFT_ROUTE && arguments?.getBoolean("new") == true
