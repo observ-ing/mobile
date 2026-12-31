@@ -21,6 +21,7 @@ use crate::{
         Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, Photo, RemoteImage,
         TaxonPick, User, stored_drafts,
     },
+    tid,
 };
 
 pub const DRAFTS_KEY: &str = "drafts";
@@ -939,6 +940,7 @@ impl App for Observing {
                 let located = photos
                     .iter()
                     .find_map(|p| Some((p.latitude?, p.longitude?, p.accuracy_meters)));
+                let rkey = tid::tid(&now, &id);
                 let event_date = photos
                     .iter()
                     .find_map(|p| p.taken_at.clone())
@@ -946,6 +948,7 @@ impl App for Observing {
                 model.drafts.push(Draft {
                     id: id.clone(),
                     remote_uri: None,
+                    rkey,
                     photos: photos.into_iter().map(|p| Photo::Local(p.path)).collect(),
                     latitude: located.map(|l| l.0),
                     longitude: located.map(|l| l.1),
