@@ -362,9 +362,10 @@ pub fn profile_feed_url(base: &str, did: &str) -> String {
 }
 
 /// The JSON body for creating (`POST`) or updating (`PUT`) an occurrence,
-/// without the `images` array, which the shell adds from the photo files.
+/// without the `images` array, which the shell adds from the photo files,
+/// and asking for it to be posted to iNaturalist or not if `crosspost`.
 /// `None` when the draft has no coordinates.
-pub fn occurrence_body(draft: &Draft) -> Option<String> {
+pub fn occurrence_body(draft: &Draft, crosspost: Option<bool>) -> Option<String> {
     let mut body = Map::new();
     body.insert("latitude".into(), json!(draft.latitude?));
     body.insert("longitude".into(), json!(draft.longitude?));
@@ -374,14 +375,7 @@ pub fn occurrence_body(draft: &Draft) -> Option<String> {
         }
     };
     put("uri", draft.remote_uri.as_ref().map(|u| json!(u)));
-    // Only a new occurrence is posted to iNaturalist from here.
-    put(
-        "crosspostToInaturalist",
-        draft
-            .crosspost
-            .filter(|_| draft.remote_uri.is_none())
-            .map(|c| json!(c)),
-    );
+    put("crosspostToInaturalist", crosspost.map(|c| json!(c)));
     put(
         "coordinateUncertaintyInMeters",
         draft.uncertainty_meters.map(|u| json!(u)),

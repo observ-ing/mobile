@@ -128,8 +128,8 @@ pub struct Draft {
     /// goes back to. `None` until then, when discarding drops the draft.
     #[serde(default)]
     pub saved: Option<Checkpoint>,
-    /// Whether a new occurrence is also posted to iNaturalist, as the user
-    /// chose or as it was when queued. `None` follows the user's preference.
+    /// Whether the user chose to also post a new occurrence to iNaturalist.
+    /// `None` follows their preference as it is when the draft is sent.
     #[serde(default)]
     pub crosspost: Option<bool>,
 }

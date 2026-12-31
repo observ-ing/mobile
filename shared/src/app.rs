@@ -34,6 +34,9 @@ pub const EXPLORE_MODE_KEY: &str = "explore_mode";
 pub const YOURS_KEY: &str = "yours";
 /// Occurrences sent but not yet indexed, with the photos kept for them.
 pub const SENT_KEY: &str = "sent";
+/// What is known of the user's iNaturalist account, for when the app is
+/// offline or hasn't checked yet.
+pub const INAT_KEY: &str = "inat";
 /// Reloads of the user's own occurrences that can leave out a sent one
 /// before it is given up, in case the server never indexes it.
 const SENT_MISSES: u32 = 10;
@@ -224,10 +227,23 @@ pub enum Event {
     GotMine(#[facet(opaque)] ApiResult<OccurrenceList>),
     #[serde(skip)]
     #[facet(skip)]
-    GotInatAccount(#[facet(opaque)] ApiResult<InatAccount>),
+    InatLoaded(Option<Vec<u8>>),
+    /// `generation` is the check of the account this answers, as for
+    /// `GotExplore`.
     #[serde(skip)]
     #[facet(skip)]
-    GotPreferences(#[facet(opaque)] ApiResult<Preferences>),
+    GotInatAccount {
+        generation: u32,
+        #[facet(opaque)]
+        result: ApiResult<InatAccount>,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    GotPreferences {
+        generation: u32,
+        #[facet(opaque)]
+        result: ApiResult<Preferences>,
+    },
     #[serde(skip)]
     #[facet(skip)]
     GotTaxa {
@@ -322,13 +338,17 @@ pub struct Model {
     pub grid_size: GridSize,
     pub explore_mode: ExploreMode,
     pub inat: Inat,
+    /// Bumped on every check of the iNaturalist account, and on signing
+    /// out, so answers to superseded checks are dropped.
+    pub inat_generation: u32,
 }
 
 /// What the app knows of the user's iNaturalist account, which a new
-/// occurrence may also be posted to.
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
+/// occurrence may also be posted to. Kept between launches, and until a
+/// check of it succeeds.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Inat {
-    /// Not loaded yet, or signed out.
+    /// Never checked, or signed out.
     #[default]
     Unknown,
     /// None linked, or the server doesn't post to iNaturalist.
@@ -356,6 +376,19 @@ impl Inat {
         }
         let default = crosspost && (!require_photos || !draft.photos.is_empty());
         Some(draft.crosspost.unwrap_or(default))
+    }
+
+    /// What to ask of the server for `draft` when it is sent: the user's
+    /// choice, else their preference as it is then. `None` while that
+    /// waits on the account being known.
+    fn crosspost_to_send(self, draft: &Draft) -> Option<Option<bool>> {
+        match self {
+            _ if draft.remote_uri.is_some() || draft.deleting => Some(None),
+            // The server posts only for a linked account, so a choice made
+            // when it was can be sent as it is.
+            Self::Unknown => draft.crosspost.map(Some),
+            _ => Some(self.crosspost(draft)),
+        }
     }
 }
 
@@ -501,6 +534,43 @@ impl Model {
         self.get(format!("{}/oauth/me", self.base_url), Event::GotUser)
     }
 
+    /// Check the signed-in user's iNaturalist account, when online.
+    fn fetch_inat(&mut self) -> Command<Effect, Event> {
+        let Some(token) = &self.token else {
+            return Command::done();
+        };
+        if self.user.is_none() || !self.online {
+            return Command::done();
+        }
+        self.inat_generation += 1;
+        let generation = self.inat_generation;
+        Http::get(format!("{}/api/inat/account", self.base_url))
+            .header("authorization", format!("Bearer {token}"))
+            .expect_json::<InatAccount>()
+            .build()
+            .map(|result| match result {
+                // A server that doesn't post to iNaturalist.
+                Err(HttpError::Http { code: 404, .. }) => Ok(InatAccount {
+                    enabled: false,
+                    login: None,
+                }),
+                result => api_result(result),
+            })
+            .then_send(move |result| Event::GotInatAccount { generation, result })
+    }
+
+    /// Settle what is known of the iNaturalist account, keep it, and send
+    /// any upload that was waiting on it.
+    fn set_inat(&mut self, inat: Inat) -> Command<Effect, Event> {
+        self.inat = inat;
+        Command::all([self.persist_inat(), self.sync(), render()])
+    }
+
+    fn persist_inat(&self) -> Command<Effect, Event> {
+        let bytes = serde_json::to_vec(&self.inat).unwrap_or_default();
+        KeyValue::set(INAT_KEY, bytes).then_send(|_| Event::Stored)
+    }
+
     /// Fetch the signed-in user's own occurrences, when online.
     fn load_mine(&self) -> Command<Effect, Event> {
         match &self.user {
@@ -530,9 +600,14 @@ impl Model {
         self.token = None;
         self.user = None;
         self.inat = Inat::Unknown;
+        self.inat_generation += 1;
         self.mine.clear();
         let photos = self.sent.drain(..).flat_map(|s| s.photos).collect();
-        let forget = Command::all([Self::delete_photos(photos), self.persist_sent()]);
+        let forget = Command::all([
+            Self::delete_photos(photos),
+            self.persist_sent(),
+            self.persist_inat(),
+        ]);
         if self.filters.mine {
             self.filters.mine = false;
             return Command::all([forget, self.persist_yours(), self.reload_explore()]);
@@ -774,7 +849,11 @@ impl Model {
                 .map(|result| result.map(|_| ()).map_err(api_error))
                 .then_send(move |result| Event::DeleteSent { id, result });
         }
-        let Some(json) = api::occurrence_body(draft) else {
+        // The rest of the queue waits behind it, keeping their order.
+        let Some(crosspost) = self.inat.crosspost_to_send(draft) else {
+            return Command::done();
+        };
+        let Some(json) = api::occurrence_body(draft, crosspost) else {
             draft.status = DraftStatus::Editing;
             return Command::done();
         };
@@ -943,6 +1022,7 @@ impl App for Observing {
                         .then_send(|r| Event::ExploreModeLoaded(r.ok().flatten())),
                     KeyValue::get(YOURS_KEY).then_send(|r| Event::YoursLoaded(r.ok().flatten())),
                     KeyValue::get(SENT_KEY).then_send(|r| Event::SentLoaded(r.ok().flatten())),
+                    KeyValue::get(INAT_KEY).then_send(|r| Event::InatLoaded(r.ok().flatten())),
                     model.reload_explore(),
                 ];
                 if online && model.token.is_some() {
@@ -963,6 +1043,9 @@ impl App for Observing {
                 let mut commands = vec![model.sync(), render()];
                 if model.token.is_some() && model.user.is_none() {
                     commands.push(model.fetch_user());
+                } else {
+                    // It may have changed on the web while offline.
+                    commands.push(model.fetch_inat());
                 }
                 if !model.explore_loaded {
                     commands.push(model.reload_explore());
@@ -1183,9 +1266,6 @@ impl App for Observing {
                     return Command::done();
                 }
                 draft.status = DraftStatus::Queued;
-                // It's posted to iNaturalist or not as it was when queued,
-                // whatever happens to the preference before it uploads.
-                draft.crosspost = model.inat.crosspost(draft);
                 // Uploading saves it too.
                 let removed = if draft.deleting { vec![] } else { draft.save() };
                 let sync = model.sync();
@@ -1201,7 +1281,6 @@ impl App for Observing {
                 for draft in &mut model.drafts {
                     if draft.status == DraftStatus::Editing && draft.can_submit() {
                         draft.status = DraftStatus::Queued;
-                        draft.crosspost = model.inat.crosspost(draft);
                         removed.extend(draft.save());
                     }
                 }
@@ -1312,7 +1391,9 @@ impl App for Observing {
             }
             Event::SyncNow => {
                 let sync = model.sync();
-                Command::all([sync, model.persist_drafts(), render()])
+                // Linking or the preference may have changed on the web.
+                let inat = model.fetch_inat();
+                Command::all([sync, inat, model.persist_drafts(), render()])
             }
             Event::Submitted { id, result } => {
                 let Some(index) = model.drafts.iter().position(|d| d.id == id) else {
@@ -1426,40 +1507,52 @@ impl App for Observing {
                 } else {
                     Command::done()
                 };
-                let inat = model.get(
-                    format!("{}/api/inat/account", model.base_url),
-                    Event::GotInatAccount,
-                );
+                let inat = model.fetch_inat();
                 Command::all([model.sync(), reload, inat, render()])
             }
-            Event::GotInatAccount(Ok(InatAccount {
-                enabled: true,
-                login: Some(_),
-            })) => model.get(
-                format!("{}/api/user/preferences", model.base_url),
-                Event::GotPreferences,
-            ),
-            // None linked, or a server that doesn't post to iNaturalist,
-            // which answers 404, or one that can't be reached: nothing is
-            // offered.
-            Event::GotInatAccount(_) => {
-                model.inat = Inat::Unlinked;
-                render()
+            Event::GotInatAccount { generation, .. } | Event::GotPreferences { generation, .. }
+                if generation != model.inat_generation =>
+            {
+                Command::done()
             }
-            Event::GotPreferences(result) => {
+            Event::GotInatAccount {
+                generation,
+                result:
+                    Ok(InatAccount {
+                        enabled: true,
+                        login: Some(_),
+                    }),
+            } => model.get(
+                format!("{}/api/user/preferences", model.base_url),
+                move |result| Event::GotPreferences { generation, result },
+            ),
+            // None linked, or a server that doesn't post to iNaturalist.
+            Event::GotInatAccount { result: Ok(_), .. } => model.set_inat(Inat::Unlinked),
+            Event::GotPreferences {
+                result: Ok(preferences),
+                ..
+            } => model.set_inat(Inat::Linked {
                 // Unset, posting is off and needs photos, as on the web.
-                let preferences = result.ok();
-                model.inat = Inat::Linked {
-                    crosspost: preferences
-                        .as_ref()
-                        .and_then(|p| p.crosspost_inaturalist)
-                        .unwrap_or(false),
-                    require_photos: preferences
-                        .as_ref()
-                        .and_then(|p| p.crosspost_inaturalist_require_photos)
-                        .unwrap_or(true),
-                };
-                render()
+                crosspost: preferences.crosspost_inaturalist.unwrap_or(false),
+                require_photos: preferences
+                    .crosspost_inaturalist_require_photos
+                    .unwrap_or(true),
+            }),
+            // What was known stands until a check succeeds.
+            Event::GotInatAccount { result: Err(_), .. }
+            | Event::GotPreferences { result: Err(_), .. } => Command::done(),
+            Event::InatLoaded(bytes) => {
+                // A check that has already answered, or a sign-out, wins.
+                if model.inat != Inat::Unknown || model.token.is_none() {
+                    return Command::done();
+                }
+                match bytes.and_then(|b| serde_json::from_slice(&b).ok()) {
+                    Some(inat) => {
+                        model.inat = inat;
+                        Command::all([model.sync(), render()])
+                    }
+                    None => Command::done(),
+                }
             }
             Event::GotUser(Ok(MeResponse { user: None }) | Err(ApiError::Unauthorized)) => {
                 Command::all([model.sign_out(), render()])
