@@ -1,5 +1,6 @@
 # The detail screen's map of a location opens full screen, where it can
-# switch to satellite imagery.
+# switch to satellite imagery. Each credits where it comes from on the map
+# itself, as CARTO requires, below the switch.
 appId: ing.observ.app
 name: A location's map opens full screen and shows satellite imagery
 ---
@@ -12,16 +13,24 @@ name: A location's map opens full screen and shows satellite imagery
 - tapOn: Unidentified
 - scrollUntilVisible:
     element: Location map
+- assertVisible: .*© OpenStreetMap contributors, © CARTO.*
 - tapOn: Location map
 - runFlow:
     file: ../subflows/expect-map-style.yaml
     env:
       STYLE: Map
+- assertVisible:
+    text: .*© OpenStreetMap contributors, © CARTO.*
+    below: Satellite
 - tapOn: Satellite
 - runFlow:
     file: ../subflows/expect-map-style.yaml
     env:
       STYLE: Satellite
+- assertVisible:
+    text: .*Powered by Esri.*Vantor.*
+    below: Satellite
+- assertNotVisible: .*OpenStreetMap.*
 - runFlow:
     when:
       platform: Android

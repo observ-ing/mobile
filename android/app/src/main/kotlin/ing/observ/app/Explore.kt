@@ -676,19 +676,22 @@ private fun ExploreMap(core: Core, navigation: NavHostController, contentPadding
                 .padding(top = contentPadding.calculateTopPadding()),
         )
         // Above the bottom row of floating buttons, at its end.
-        LocateButton(
-            core,
+        Column(
             Modifier.align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = contentPadding.calculateBottomPadding()),
-        ) { fix ->
-            val map = shownMap[0] ?: return@LocateButton
-            map.showDeviceLocation(context)
-            map.animateCamera(
-                CameraUpdateFactory.newLatLngZoom(
-                    LatLng(fix.latitude, fix.longitude),
-                    maxOf(map.cameraPosition.zoom, 13.0),
-                ),
-            )
+                .padding(bottom = contentPadding.calculateBottomPadding() - 32.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            LocateButton(core, Modifier.padding(end = 16.dp, bottom = 8.dp)) { fix ->
+                val map = shownMap[0] ?: return@LocateButton
+                map.showDeviceLocation(context)
+                map.animateCamera(
+                    CameraUpdateFactory.newLatLngZoom(
+                        LatLng(fix.latitude, fix.longitude),
+                        maxOf(map.cameraPosition.zoom, 13.0),
+                    ),
+                )
+            }
+            MapCredit()
         }
     }
 }
@@ -959,6 +962,8 @@ private fun OccurrenceDetails(occurrence: OccurrenceView, navigation: NavHostCon
                                 navigation.openMap(latitude, longitude, uncertainty)
                             },
                     )
+                    // Over that, so its links can be tapped.
+                    MapCredit(modifier = Modifier.align(Alignment.BottomEnd))
                 }
                 Detail(
                     "Location",

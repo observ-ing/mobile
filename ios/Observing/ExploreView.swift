@@ -360,7 +360,10 @@ struct ExploreView: View {
             .padding(.top, 8)
         }
         .overlay(alignment: .bottomTrailing) {
-            LocateButton { located = Located(fix: $0) }.padding()
+            VStack(alignment: .trailing, spacing: 8) {
+                LocateButton { located = Located(fix: $0) }.padding(.trailing)
+                MapCredit()
+            }
         }
     }
 }
@@ -739,6 +742,8 @@ struct OccurrenceDetail: View {
                     .accessibilityLabel("Location map")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Shows the map full screen.")
+                    // Outside the button, so its links can be tapped.
+                    .overlay(alignment: .bottomTrailing) { MapCredit() }
                     .listRowInsets(EdgeInsets())
                     Text(
                         String(format: "%.5f, %.5f", latitude, longitude)

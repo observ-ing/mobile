@@ -1,0 +1,16 @@
+# Explore's map credits where it comes from on the map itself, as CARTO
+# requires.
+appId: ing.observ.app
+name: Explore's map shows its credit
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "uncertaintyMeters": 30}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+# iOS reads the segment's map symbol as "Show Map".
+- tapOn: (Show )?Map
+- assertVisible:
+    text: .*© OpenStreetMap contributors, © CARTO.*
+    below: Go to current location

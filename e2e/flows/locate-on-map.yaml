@@ -39,6 +39,7 @@ name: The location map finds the current location
       platform: Android
     commands:
       - tapOn: .*37\.80000.*
+- assertVisible: .*© OpenStreetMap contributors, © CARTO.*
 - tapOn: Go to current location
 - waitForAnimationToEnd
 - tapOn: Done

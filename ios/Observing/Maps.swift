@@ -51,6 +51,7 @@ struct OccurrenceMap: UIViewRepresentable {
         MapStyle.enlargeTileCache()
         let map = MLNMapView(frame: .zero, styleURL: MapStyle.url(dark: colorScheme == .dark))
         map.delegate = context.coordinator
+        map.showsAttributionButton = false
         map.showsUserLocation = true
         map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         return map
@@ -231,6 +232,7 @@ struct PointMap: UIViewRepresentable {
         let map = MLNMapView(frame: .zero, styleURL: styleURL)
         map.delegate = context.coordinator
         map.isUserInteractionEnabled = interactive
+        map.showsAttributionButton = false
         let pin = MLNPointAnnotation()
         pin.coordinate = context.coordinator.pin
         context.coordinator.circle = accuracyMeters.map {
@@ -287,6 +289,36 @@ struct PointMap: UIViewRepresentable {
     }
 }
 
+/// Who a map's tiles come from, for the lower right corner of every map, which
+/// hides MapLibre's own button for it. CARTO wants its credit on the map
+/// itself, not behind a button, and that one breaks credits up wherever a link
+/// starts or ends.
+struct MapCredit: View {
+    var satellite = false
+
+    /// As https://carto.com/attribution asks.
+    private static let basemap: LocalizedStringKey = """
+        © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, \
+        © [CARTO](https://carto.com/attribution/)
+        """
+    /// The source is the World Imagery service's copyrightText.
+    private static let imagery: LocalizedStringKey = """
+        Powered by [Esri](https://www.esri.com). Source: Esri, Vantor, Earthstar Geographics, \
+        and the GIS User Community
+        """
+
+    var body: some View {
+        Text(satellite ? Self.imagery : Self.basemap)
+            .font(.caption2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.regularMaterial, in: .rect(cornerRadius: 6))
+            // Clear of the map's logo in the other corner.
+            .padding(.leading, 112)
+            .padding([.trailing, .bottom], 8)
+    }
+}
+
 /// Where an occurrence was, with how accurate that is, on a map that fills
 /// the screen and shows the basemap or satellite imagery.
 struct LocationMap: View {
@@ -303,19 +335,29 @@ struct LocationMap: View {
                 interactive: true, zoomLevel: 15, satellite: satellite
             )
             .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("Location")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                }
-                ToolbarItem(placement: .bottomBar) {
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 8) {
                     Picker("Map Style", selection: $satellite) {
                         Text("Map").tag(false)
                         Text("Satellite").tag(true)
                     }
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    .background(.regularMaterial, in: .capsule)
+                    ZStack(alignment: .bottomTrailing) {
+                        // Room for the longer credit under either, so that
+                        // switching doesn't move the picker.
+                        MapCredit(satellite: true).hidden()
+                        MapCredit(satellite: satellite)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .navigationTitle("Location")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
                 }
             }
         }
@@ -351,7 +393,10 @@ struct LocationPicker: View {
                     .allowsHitTesting(false)
             }
             .overlay(alignment: .bottomTrailing) {
-                LocateButton { located = $0 }.padding()
+                VStack(alignment: .trailing, spacing: 8) {
+                    LocateButton { located = $0 }.padding(.trailing)
+                    MapCredit()
+                }
             }
             .navigationTitle("Location")
             .navigationBarTitleDisplayMode(.inline)
@@ -390,6 +435,7 @@ private struct CenterMap: UIViewRepresentable {
     func makeUIView(context: Context) -> MLNMapView {
         let map = MLNMapView(frame: .zero, styleURL: MapStyle.url(dark: colorScheme == .dark))
         map.delegate = context.coordinator
+        map.showsAttributionButton = false
         map.showsUserLocation = true
         if let initial {
             map.setCenter(initial, zoomLevel: 14, animated: false)

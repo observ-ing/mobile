@@ -1280,17 +1280,20 @@ fun LocationScreen(core: Core, navigation: NavHostController, draftId: String) {
                 Modifier.align(Alignment.Center).size(48.dp).padding(bottom = 24.dp),
                 tint = MaterialTheme.colorScheme.error,
             )
-            LocateButton(core, Modifier.align(Alignment.BottomEnd).padding(16.dp)) { fix ->
-                val map = shownMap[0] ?: return@LocateButton
-                map.showDeviceLocation(context)
-                located = fix
-                val position = LatLng(fix.latitude, fix.longitude)
-                shownAccuracy[0]?.let(map::removeAnnotation)
-                shownAccuracy[0] = fix.accuracyMeters?.let {
-                    map.addAccuracyCircle(position, it, circleColor)
+            Column(Modifier.align(Alignment.BottomEnd), horizontalAlignment = Alignment.End) {
+                LocateButton(core, Modifier.padding(end = 16.dp, bottom = 8.dp)) { fix ->
+                    val map = shownMap[0] ?: return@LocateButton
+                    map.showDeviceLocation(context)
+                    located = fix
+                    val position = LatLng(fix.latitude, fix.longitude)
+                    shownAccuracy[0]?.let(map::removeAnnotation)
+                    shownAccuracy[0] = fix.accuracyMeters?.let {
+                        map.addAccuracyCircle(position, it, circleColor)
+                    }
+                    map.frame(position, fix.accuracyMeters, 16.0)
+                    center = position
                 }
-                map.frame(position, fix.accuracyMeters, 16.0)
-                center = position
+                MapCredit()
             }
         }
     }

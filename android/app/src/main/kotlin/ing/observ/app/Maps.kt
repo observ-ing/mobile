@@ -6,12 +6,16 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -24,6 +28,11 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.fromHtml
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -50,6 +59,45 @@ fun mapStyle(dark: Boolean): String {
 
 /** Esri's World Imagery, shipped with the app in the top-level maps folder. */
 const val SATELLITE_STYLE = "asset://satellite.json"
+
+/** As https://carto.com/attribution asks. */
+private const val BASEMAP_CREDIT =
+    "© <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors, " +
+        "© <a href=\"https://carto.com/attribution/\">CARTO</a>"
+
+/** The source is the World Imagery service's copyrightText. */
+private const val IMAGERY_CREDIT =
+    "Powered by <a href=\"https://www.esri.com\">Esri</a>. Source: Esri, Vantor, " +
+        "Earthstar Geographics, and the GIS User Community"
+
+/**
+ * Who a map's tiles come from, for the lower right corner of every
+ * [MapLibreView]. CARTO wants its credit on the map itself, not behind a
+ * button, and the dialog MapLibre's own button opens leaves out whatever
+ * isn't a link.
+ */
+@Composable
+fun MapCredit(satellite: Boolean = false, modifier: Modifier = Modifier) {
+    Surface(
+        // Clear of the map's logo in the other corner.
+        modifier.padding(start = 104.dp, end = 8.dp, bottom = 8.dp),
+        shape = MaterialTheme.shapes.extraSmall,
+    ) {
+        Text(
+            AnnotatedString.fromHtml(
+                if (satellite) IMAGERY_CREDIT else BASEMAP_CREDIT,
+                TextLinkStyles(
+                    SpanStyle(
+                        color = MaterialTheme.colorScheme.primary,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ),
+            ),
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}
 
 /** Mean radius of the Earth, in meters. */
 private const val EARTH_RADIUS = 6_371_000.0
@@ -167,7 +215,8 @@ private class MapState(val restored: Bundle) {
  * The map keeps its camera when its screen is recreated, so [onReady] should
  * not move the camera on a map that has already been shown. [style] is a
  * style's URL, the basemap for the system's theme if null; the map switches
- * to another one given later, keeping what has been added to it.
+ * to another one given later, keeping what has been added to it. Put a
+ * [MapCredit] over it.
  */
 @Composable
 fun MapLibreView(
@@ -219,6 +268,8 @@ fun MapLibreView(
             onCreate(state.restored)
             getMapAsync { map ->
                 created[0] = map
+                // MapCredit stands in for it.
+                map.uiSettings.isAttributionEnabled = false
                 load(map, currentStyle)
             }
         }

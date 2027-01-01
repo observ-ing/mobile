@@ -1,7 +1,10 @@
 package ing.observ.app
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import org.maplibre.android.annotations.MarkerOptions
@@ -71,26 +75,34 @@ fun LocationMapScreen(
                     map.addMarker(MarkerOptions().position(position))
                 },
             )
-            // Opaque, so the unselected one reads over the map, and clear of
-            // the map's logo and attribution in the corner.
-            val colors = SegmentedButtonDefaults.colors(
-                inactiveContainerColor = MaterialTheme.colorScheme.surface,
-            )
-            SingleChoiceSegmentedButtonRow(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
-            ) {
-                SegmentedButton(
-                    selected = !satellite,
-                    onClick = { satellite = false },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    colors = colors,
-                ) { Text("Map") }
-                SegmentedButton(
-                    selected = satellite,
-                    onClick = { satellite = true },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    colors = colors,
-                ) { Text("Satellite") }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                // Opaque, so the unselected one reads over the map.
+                val colors = SegmentedButtonDefaults.colors(
+                    inactiveContainerColor = MaterialTheme.colorScheme.surface,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.align(Alignment.CenterHorizontally)) {
+                    SegmentedButton(
+                        selected = !satellite,
+                        onClick = { satellite = false },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        colors = colors,
+                    ) { Text("Map") }
+                    SegmentedButton(
+                        selected = satellite,
+                        onClick = { satellite = true },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        colors = colors,
+                    ) { Text("Satellite") }
+                }
+                // Room for two lines even under one, so that switching to a
+                // longer credit doesn't move the buttons.
+                val lines = with(LocalDensity.current) {
+                    MaterialTheme.typography.labelSmall.lineHeight.toDp() * 2
+                }
+                Box(
+                    Modifier.fillMaxWidth().heightIn(min = lines + 20.dp),
+                    Alignment.BottomEnd,
+                ) { MapCredit(satellite) }
             }
         }
     }
