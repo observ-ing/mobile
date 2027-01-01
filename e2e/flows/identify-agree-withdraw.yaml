@@ -1,0 +1,25 @@
+# Agreeing with an occurrence's name adds the user's own identification,
+# which they can then withdraw.
+appId: ing.observ.app
+name: An identification can be agreed with and withdrawn
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [
+          {"rkey": "one", "mine": false, "scientificName": "Quercus agrifolia"}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Coast Live Oak
+- scrollUntilVisible:
+    element: Agree with Coast Live Oak
+    centerElement: true
+- assertVisible: .*Another Observer · species.*
+- tapOn: Agree with Coast Live Oak
+- assertVisible: .*Test Observer · species.*
+- assertNotVisible: Agree with Coast Live Oak
+- runFlow: ../subflows/withdraw-identification.yaml
+- assertNotVisible: .*Test Observer · species.*
+- scrollUntilVisible:
+    element: Agree with Coast Live Oak
+    direction: UP

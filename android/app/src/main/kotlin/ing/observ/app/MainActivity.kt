@@ -122,6 +122,7 @@ fun ObservingTheme(content: @Composable () -> Unit) {
 
 private const val EXPLORE_ROUTE = "explore"
 private const val OCCURRENCE_ROUTE = "occurrence?uri={uri}"
+private const val IDENTIFY_ROUTE = "identify?uri={uri}"
 /** `new` marks a new observation just started, shown as a full-screen dialog. */
 private const val DRAFT_ROUTE = "draft/{id}?new={new}"
 /** Coordinates as text, since a float argument would round them. */
@@ -227,6 +228,12 @@ private fun Screens(core: Core, navigation: NavHostController) {
                 )
             }
         }
+        composable(
+            IDENTIFY_ROUTE,
+            arguments = listOf(navArgument("uri") { type = NavType.StringType }),
+        ) { entry ->
+            IdentifyScreen(core, navigation, entry.arguments?.getString("uri").orEmpty())
+        }
         composable("draft/{id}/taxon") { entry ->
             TaxonScreen(core, navigation, entry.arguments?.getString("id").orEmpty())
         }
@@ -259,6 +266,10 @@ private fun AnimatedVisibilityScope.Transitioning(content: @Composable () -> Uni
     CompositionLocalProvider(LocalNavigationTransition provides this, content = content)
 
 fun NavHostController.openOccurrence(uri: String) = navigate("occurrence?uri=${Uri.encode(uri)}")
+
+/** Suggest what the occurrence at [uri] is. */
+fun NavHostController.openIdentify(uri: String) =
+    navigate("identify?uri=${Uri.encode(uri)}") { launchSingleTop = true }
 
 fun NavHostController.openDraft(id: String) = navigate("draft/$id")
 

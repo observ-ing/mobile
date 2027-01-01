@@ -504,7 +504,7 @@ struct FiltersView: View {
                             Button {
                                 taxon = result.taxon.scientificName
                             } label: {
-                                TaxonLabel(result: result)
+                                TaxonLabel(taxon: result.taxon, nameParts: result.nameParts)
                             }
                             .tint(.primary)
                         }
@@ -570,9 +570,10 @@ struct FiltersView: View {
 }
 
 struct TaxonLabel: View {
-    let result: TaxonResult
-
-    private var taxon: TaxonPick { result.taxon }
+    let taxon: TaxonPick
+    let nameParts: [NamePart]
+    /// How well it matches a photo, for a suggestion made from one.
+    var score: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -588,12 +589,17 @@ struct TaxonLabel: View {
             VStack(alignment: .leading) {
                 if let common = taxon.commonName {
                     Text(common)
-                    Text(result.nameParts.styled + AttributedString(" · \(taxon.rank)"))
+                    Text(nameParts.styled + AttributedString(" · \(taxon.rank)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    TaxonName(parts: result.nameParts)
+                    TaxonName(parts: nameParts)
                     Text(taxon.rank)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let score {
+                    Text(score)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -722,6 +728,7 @@ struct OccurrenceDetail: View {
             if let remarks = shown.remarks, !remarks.isEmpty {
                 Section("Notes") { Text(remarks) }
             }
+            IdentificationsSection(occurrence: shown)
             if let latitude = shown.latitude, let longitude = shown.longitude {
                 Section("Location") {
                     Button {
@@ -755,6 +762,8 @@ struct OccurrenceDetail: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+        // Each time this comes back into view, as others may have added some.
+        .onAppear { core.update(.loadIdentifications(uri: occurrence.uri)) }
         // An edit can remove the photo shown.
         .onChange(of: shown.imageUrls.count) { _, count in
             photo = min(photo, count - 1)

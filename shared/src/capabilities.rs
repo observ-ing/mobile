@@ -61,6 +61,18 @@ pub enum FileOperation {
         json: String,
         photo_paths: Vec<String>,
     },
+    /// Send `json` (an object) to `url` as [`FileOperation::Submit`] does,
+    /// with `POST`, after adding `image`, the photo at `photo_url` as a
+    /// base64 JPEG no more than `max_pixels` on a side. The URL is `https:`
+    /// (or `http:`) for a photo on the server, or `file:` for one on the
+    /// device. The answer can take the better part of a minute.
+    SubmitPhoto {
+        url: String,
+        token: String,
+        json: String,
+        photo_url: String,
+        max_pixels: u32,
+    },
     /// Delete photo files that no draft refers to any more.
     Delete { photo_paths: Vec<String> },
 }

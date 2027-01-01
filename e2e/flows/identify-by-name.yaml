@@ -1,0 +1,35 @@
+# Searching for a taxon from the detail screen identifies the occurrence,
+# which goes by that name on the detail screen and in Explore.
+appId: ing.observ.app
+name: An unidentified observation can be identified by name
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "mine": false}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- scrollUntilVisible:
+    element: Suggest an ID
+    centerElement: true
+- assertVisible: No identifications yet.*
+- tapOn: Suggest an ID
+# Nothing for Visual ID to look at.
+- assertNotVisible: .*first photo.*
+- inputText: quercus agri
+- tapOn: Coast Live Oak
+- assertVisible: .*Test Observer · species.*
+- assertNotVisible: No identifications yet.*
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Explore
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- assertVisible: .*Coast Live Oak.*
+- assertNotVisible: Unidentified

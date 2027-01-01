@@ -42,8 +42,11 @@ import ing.observ.app.types.Request
 import ing.observ.app.types.Requests
 import ing.observ.app.types.Value
 import ing.observ.app.types.ViewModel
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -344,21 +347,7 @@ class PhotoStore(private val context: Context) {
     fun save(source: Uri): NewPhoto? = try {
         val resolver = context.contentResolver
         val exif = resolver.openInputStream(source)?.use { ExifInterface(it) } ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_PIXELS) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val decoded = resolver.openInputStream(source)
-            ?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
-        // Sampling only halves the size, so finish the job by scaling.
-        val scale = minOf(1f, MAX_PIXELS.toFloat() / maxOf(decoded.width, decoded.height))
-        val upright = Matrix()
-            .apply {
-                postScale(scale, scale)
-                postRotate(exif.rotationDegrees.toFloat())
-            }
-            .let { Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, it, true) }
+        val upright = upright(exif, MAX_PIXELS) { resolver.openInputStream(source) } ?: return null
         val path = "${UUID.randomUUID()}.jpg"
         file(path).outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         val position = exif.latLong
@@ -371,6 +360,26 @@ class PhotoStore(private val context: Context) {
     } catch (error: SecurityException) {
         // A photo shared by another app whose access has ended.
         null
+    }
+
+    /**
+     * The image that [open] opens, turned the way [exif] says and no larger
+     * than [maxPixels] on its long edge. Null if it isn't an image.
+     */
+    private fun upright(exif: ExifInterface, maxPixels: Int, open: () -> InputStream?): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPixels) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = open()?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+        // Sampling only halves the size, so finish the job by scaling.
+        val scale = minOf(1f, maxPixels.toFloat() / maxOf(decoded.width, decoded.height))
+        val matrix = Matrix().apply {
+            postScale(scale, scale)
+            postRotate(exif.rotationDegrees.toFloat())
+        }
+        return Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
     }
 
     /**
@@ -410,6 +419,7 @@ class PhotoStore(private val context: Context) {
             FileResult.Deleted
         }
         is FileOperation.Submit -> submit(operation)
+        is FileOperation.SubmitPhoto -> submitPhoto(operation)
     }
 
     /**
@@ -437,14 +447,8 @@ class PhotoStore(private val context: Context) {
             photos.sumOf { 4 * ((it.length() + 2) / 3) + imageStart.size + imageEnd.size } +
                 photos.size + 1
         }
-        val connection = URL(operation.url).openConnection() as HttpURLConnection
-        connection.requestMethod = operation.method
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 180_000
-        connection.setRequestProperty("Authorization", "Bearer ${operation.token}")
-        connection.setRequestProperty("Content-Type", "application/json")
-        connection.doOutput = true
-        connection.setFixedLengthStreamingMode(length)
+        val connection =
+            connect(operation.url, operation.method, operation.token, length, 180_000)
         connection.outputStream.buffered().use { out ->
             out.write(before)
             if (photos.isNotEmpty()) {
@@ -461,13 +465,74 @@ class PhotoStore(private val context: Context) {
             }
             out.write(after)
         }
-        val status = connection.responseCode
-        val text = connection.responseBody()
-        FileResult.Response(status.toUShort(), text.decodeToString())
+        response(connection)
     } catch (error: JSONException) {
         FileResult.Unsendable("Invalid request")
     } catch (error: IOException) {
         FileResult.Failed(error.message ?: "Network error")
+    }
+
+    /** Send a photo, from the server or this device, shrunk to fit in memory. */
+    private fun submitPhoto(operation: FileOperation.SubmitPhoto): FileResult {
+        val source = Uri.parse(operation.photoUrl)
+        val photo = try {
+            if (source.scheme == "file") {
+                File(source.path.orEmpty()).readBytes()
+            } else {
+                download(operation.photoUrl)
+            }
+        } catch (error: FileNotFoundException) {
+            return FileResult.Unsendable("The photo is missing.")
+        } catch (error: IOException) {
+            return FileResult.Failed(error.message ?: "Network error")
+        }
+        return try {
+            val image = upright(ExifInterface(photo.inputStream()), operation.maxPixels.toInt()) {
+                photo.inputStream()
+            } ?: return FileResult.Unsendable("The photo couldn't be read.")
+            val jpeg = ByteArrayOutputStream()
+                .also { image.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+            val body = JSONObject(operation.json)
+                .put("image", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                .toString().toByteArray()
+            val connection =
+                connect(operation.url, "POST", operation.token, body.size.toLong(), 60_000)
+            connection.outputStream.use { it.write(body) }
+            response(connection)
+        } catch (error: JSONException) {
+            FileResult.Unsendable("Invalid request")
+        } catch (error: IOException) {
+            FileResult.Failed(error.message ?: "Network error")
+        }
+    }
+
+    private fun download(url: String): ByteArray {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 60_000
+        return connection.inputStream.use { it.readBytes() }
+    }
+
+    /** A connection to send [length] bytes of JSON over. */
+    private fun connect(
+        url: String,
+        method: String,
+        token: String,
+        length: Long,
+        readTimeoutMillis: Int,
+    ) = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = method
+        connectTimeout = 15_000
+        readTimeout = readTimeoutMillis
+        setRequestProperty("Authorization", "Bearer $token")
+        setRequestProperty("Content-Type", "application/json")
+        doOutput = true
+        setFixedLengthStreamingMode(length)
+    }
+
+    private fun response(connection: HttpURLConnection): FileResult {
+        val status = connection.responseCode
+        return FileResult.Response(status.toUShort(), connection.responseBody().decodeToString())
     }
 
     private companion object {

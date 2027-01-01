@@ -32,6 +32,22 @@ pub struct TaxonPick {
     pub photo_url: Option<String>,
 }
 
+impl TaxonPick {
+    /// With its photo at a URL the shells can load. Photos from Wikidata
+    /// link to Commons over http, which neither platform will load; Commons
+    /// serves https too.
+    pub fn with_loadable_photo(mut self) -> Self {
+        self.photo_url =
+            self.photo_url.map(
+                |url| match url.strip_prefix("http://commons.wikimedia.org/") {
+                    Some(path) => format!("https://commons.wikimedia.org/{path}"),
+                    None => url,
+                },
+            );
+        self
+    }
+}
+
 /// A photo the shell has saved into its own storage, with whatever metadata
 /// it could read from the file.
 #[derive(Facet, Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -13,19 +13,21 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     api::{
-        self, InatAccount, MeResponse, Occurrence, OccurrenceList, Preferences, SavedRecord,
-        TaxaResponse,
+        self, Identification, InatAccount, MeResponse, Occurrence, OccurrenceDetail,
+        OccurrenceList, Preferences, SavedRecord, TaxaResponse,
     },
     capabilities::{
         DelayOperation, FileOperation, FileResult, Fix, LocationOperation, current_location, delay,
         file_request,
     },
+    identifications::{Detail, IdentificationsView},
     model::{
         Bbox, Draft, DraftStatus, ExploreMode, Filters, GridSize, NewPhoto, Photo, RemoteImage,
         TaxonPick, User, stored_drafts,
     },
     names::{NamePart, name_parts},
     tid,
+    visual_id::{VisualIdSubject, VisualIdView},
 };
 
 pub const DRAFTS_KEY: &str = "drafts";
@@ -47,7 +49,7 @@ const SENT_CHECKS: u32 = 4;
 /// How many explore results are saved for viewing offline.
 const CACHED_OCCURRENCES: usize = 200;
 
-type Http = crux_http::Http<Effect, Event>;
+pub(crate) type Http = crux_http::Http<Effect, Event>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiError {
@@ -60,7 +62,7 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         match self {
             Self::Unauthorized => "Sign in again to continue.".into(),
             Self::Network(_) => "Can't reach observ.ing.".into(),
@@ -186,6 +188,35 @@ pub enum Event {
     SearchTaxa {
         query: String,
     },
+    /// Load the identifications of the occurrence at `uri`, or load them
+    /// again. Until they have, and after, they are in the view model's
+    /// `identifications`.
+    LoadIdentifications {
+        uri: String,
+    },
+    /// Identify the occurrence at `uri` as `taxon`.
+    Identify {
+        uri: String,
+        taxon: TaxonPick,
+    },
+    /// Identify the occurrence at `uri` as what it is shown as.
+    Agree {
+        uri: String,
+    },
+    /// Make the user's latest identification again, now that the occurrence
+    /// has changed.
+    ConfirmIdentification {
+        uri: String,
+    },
+    /// Delete the user's latest identification of the occurrence at `uri`.
+    WithdrawIdentification {
+        uri: String,
+    },
+    /// Ask what is in a first photo, answered in the view model's
+    /// `visual_id`, or `None` to let go of the answer.
+    IdentifyPhoto {
+        subject: Option<VisualIdSubject>,
+    },
     SetGridSize(GridSize),
     SetExploreMode(ExploreMode),
 
@@ -252,6 +283,49 @@ pub enum Event {
         query: String,
         #[facet(opaque)]
         result: ApiResult<TaxaResponse>,
+    },
+    /// `generation` is the load this answers, as for `GotExplore`. `None`
+    /// when the server doesn't have the occurrence.
+    #[serde(skip)]
+    #[facet(skip)]
+    GotIdentifications {
+        uri: String,
+        generation: u32,
+        #[facet(opaque)]
+        result: ApiResult<Option<Box<OccurrenceDetail>>>,
+    },
+    /// The answer to posting `identification`, whose own URI is not known
+    /// until then.
+    #[serde(skip)]
+    #[facet(skip)]
+    Identified {
+        uri: String,
+        #[facet(opaque)]
+        identification: Identification,
+        #[facet(opaque)]
+        result: ApiResult<SavedRecord>,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    IdentificationWithdrawn {
+        uri: String,
+        identification_uri: String,
+        #[facet(opaque)]
+        result: ApiResult<()>,
+    },
+    /// Time to see whether the server has indexed the user's identification
+    /// or its withdrawal.
+    #[serde(skip)]
+    #[facet(skip)]
+    CheckIdentifications {
+        uri: String,
+        attempt: u32,
+    },
+    #[serde(skip)]
+    #[facet(skip)]
+    GotVisualId {
+        generation: u32,
+        result: FileResult,
     },
     #[serde(skip)]
     #[facet(skip)]
@@ -337,6 +411,15 @@ pub struct Model {
     pub locating: Vec<String>,
     pub taxon_query: String,
     pub taxon_results: Vec<TaxonPick>,
+    /// The identifications of the occurrences last looked at, the latest
+    /// last.
+    pub(crate) details: Vec<Detail>,
+    /// Bumped on every load of identifications, as for explore.
+    pub(crate) detail_generation: u32,
+    /// What was asked about a photo, and the answer.
+    pub(crate) visual_id: Option<VisualIdView>,
+    /// Bumped on every photo asked about, as for explore.
+    pub(crate) visual_id_generation: u32,
     pub grid_size: GridSize,
     pub explore_mode: ExploreMode,
     pub inat: Inat,
@@ -480,6 +563,10 @@ pub struct ViewModel {
     /// out.
     pub deleted: Vec<String>,
     pub taxon_results: Vec<TaxonResult>,
+    /// Of the occurrences last looked at, by [`Event::LoadIdentifications`].
+    pub identifications: Vec<IdentificationsView>,
+    /// The answer to [`Event::IdentifyPhoto`], `None` when not asked.
+    pub visual_id: Option<VisualIdView>,
     pub grid_size: GridSize,
     pub explore_mode: ExploreMode,
 }
@@ -495,7 +582,7 @@ pub struct TaxonResult {
 #[derive(Default)]
 pub struct Observing;
 
-fn api_result<T>(result: crux_http::Result<crux_http::Response<T>>) -> ApiResult<T> {
+pub(crate) fn api_result<T>(result: crux_http::Result<crux_http::Response<T>>) -> ApiResult<T> {
     match result {
         Ok(mut response) => response
             .take_body()
@@ -504,7 +591,7 @@ fn api_result<T>(result: crux_http::Result<crux_http::Response<T>>) -> ApiResult
     }
 }
 
-fn api_error(error: HttpError) -> ApiError {
+pub(crate) fn api_error(error: HttpError) -> ApiError {
     match error {
         HttpError::Http { code: 401, .. } => ApiError::Unauthorized,
         HttpError::Http { code, body, .. } => {
@@ -516,14 +603,14 @@ fn api_error(error: HttpError) -> ApiError {
 }
 
 /// The `error` field of the server's JSON error body, else a generic message.
-fn server_message(status: u16, body: &str) -> String {
+pub(crate) fn server_message(status: u16, body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("error")?.as_str().map(str::to_string))
         .unwrap_or_else(|| format!("Server error {status}."))
 }
 
-fn absolute(base: &str, url: &str) -> String {
+pub(crate) fn absolute(base: &str, url: &str) -> String {
     if url.starts_with('/') {
         format!("{base}{url}")
     } else {
@@ -614,7 +701,7 @@ impl Model {
 
     /// Signs out, and reloads explore if it was showing only this user's
     /// occurrences.
-    fn sign_out(&mut self) -> Command<Effect, Event> {
+    pub(crate) fn sign_out(&mut self) -> Command<Effect, Event> {
         self.token = None;
         self.user = None;
         self.inat = Inat::Unknown;
@@ -678,7 +765,11 @@ impl Model {
     /// `from_mine` says `fetched` is the user's own occurrences, where a
     /// sent one should be once indexed; after too many reloads without it,
     /// it is given up.
-    fn show_sent(&mut self, fetched: &[Occurrence], from_mine: bool) -> Command<Effect, Event> {
+    pub(crate) fn show_sent(
+        &mut self,
+        fetched: &[Occurrence],
+        from_mine: bool,
+    ) -> Command<Effect, Event> {
         let before = self.sent.clone();
         let mut indexed = vec![];
         let mut done_with = vec![];
@@ -733,7 +824,16 @@ impl Model {
         if self.sent == before {
             return Command::done();
         }
-        Command::all([Self::delete_photos(done_with), self.persist_sent()])
+        let mut commands = vec![Self::delete_photos(done_with), self.persist_sent()];
+        // The name sent with one adds an identification, which wasn't there
+        // to load until now, and can be indexed a moment after it.
+        for occurrence in indexed {
+            if self.detail(&occurrence.uri).is_some() {
+                commands.push(self.load_identifications(&occurrence.uri));
+                commands.push(Self::check_identifications_later(occurrence.uri, 0));
+            }
+        }
+        Command::all(commands)
     }
 
     /// Whether `draft` holds anything the server doesn't. An edit of an
@@ -919,7 +1019,10 @@ impl Model {
     /// Changes made since the save, which may yet be discarded, don't show.
     /// Also returns the edit's photos, in its order, the ones it adds being
     /// on the device.
-    fn with_saved_edit(&self, occurrence: &Occurrence) -> Option<(Occurrence, bool, Vec<Photo>)> {
+    pub(crate) fn with_saved_edit(
+        &self,
+        occurrence: &Occurrence,
+    ) -> Option<(Occurrence, bool, Vec<Photo>)> {
         let draft = self
             .drafts
             .iter()
@@ -932,7 +1035,7 @@ impl Model {
         Some((edited, changed, draft.photos))
     }
 
-    fn occurrence_view(&self, occurrence: &Occurrence) -> OccurrenceView {
+    pub(crate) fn occurrence_view(&self, occurrence: &Occurrence) -> OccurrenceView {
         // Photos sent but not yet on the server's copy.
         let sent = self
             .sent
@@ -999,13 +1102,7 @@ impl Model {
             title_parts,
             scientific_name,
             scientific_name_parts,
-            // The appview sends "" for an account with no display name.
-            observer: [&observer.display_name, &observer.handle]
-                .into_iter()
-                .flatten()
-                .find(|name| !name.trim().is_empty())
-                .cloned()
-                .unwrap_or_else(|| observer.did.clone()),
+            observer: observer.name().to_string(),
             observer_avatar: observer.avatar.clone(),
             rank,
             event_date: occurrence.event_date.clone(),
@@ -1087,6 +1184,7 @@ impl App for Observing {
                 if !model.explore_loaded {
                     commands.push(model.reload_explore());
                 }
+                commands.push(model.load_missing_identifications());
                 commands.push(model.persist_drafts());
                 Command::all(commands)
             }
@@ -1747,21 +1845,41 @@ impl App for Observing {
                 // go. Distinct taxa that share a scientific name stay.
                 let results = result.map(|r| r.results).unwrap_or_default();
                 model.taxon_results = Vec::with_capacity(results.len());
-                for mut taxon in results {
-                    // Photos from Wikidata link to Commons over http, which
-                    // neither platform will load; Commons serves https too.
-                    taxon.photo_url = taxon.photo_url.map(|url| {
-                        match url.strip_prefix("http://commons.wikimedia.org/") {
-                            Some(path) => format!("https://commons.wikimedia.org/{path}"),
-                            None => url,
-                        }
-                    });
+                for taxon in results {
+                    let taxon = taxon.with_loadable_photo();
                     if !model.taxon_results.contains(&taxon) {
                         model.taxon_results.push(taxon);
                     }
                 }
                 render()
             }
+            Event::LoadIdentifications { uri } => {
+                Command::all([model.open_identifications(&uri), render()])
+            }
+            Event::GotIdentifications {
+                uri,
+                generation,
+                result,
+            } => model.got_identifications(&uri, generation, result),
+            Event::Identify { uri, taxon } => model.identify(&uri, &taxon),
+            Event::Agree { uri } => model.agree(&uri),
+            Event::ConfirmIdentification { uri } => model.confirm_identification(&uri),
+            Event::WithdrawIdentification { uri } => model.withdraw_identification(&uri),
+            Event::Identified {
+                uri,
+                identification,
+                result,
+            } => model.identified(uri, identification, result),
+            Event::IdentificationWithdrawn {
+                uri,
+                identification_uri,
+                result,
+            } => model.identification_withdrawn(uri, identification_uri, result),
+            Event::CheckIdentifications { uri, attempt } => {
+                model.check_identifications(uri, attempt)
+            }
+            Event::IdentifyPhoto { subject } => model.identify_photo(subject),
+            Event::GotVisualId { generation, result } => model.got_visual_id(generation, result),
             Event::SetGridSize(size) => {
                 model.grid_size = size;
                 let save =
@@ -1899,6 +2017,12 @@ impl App for Observing {
                     name_parts: name_parts(&taxon.scientific_name, Some(&taxon.rank)),
                 })
                 .collect(),
+            identifications: model
+                .details
+                .iter()
+                .map(|d| model.identifications_view(d))
+                .collect(),
+            visual_id: model.visual_id.clone(),
         }
     }
 }

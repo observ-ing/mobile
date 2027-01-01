@@ -56,9 +56,10 @@ against `fake-appview`.
   flow can hold the later pages to act while one loads. A flow can also have
   it save an upload but answer with a 504, as a proxy that gave up waiting
   would, to try the upload again. A seed can link an iNaturalist account, and
-  the fake lists the uploads asked to be posted there. Each flow seeds it
-  through `POST /fake/reset`; `src/lib.rs`
-  lists the control endpoints.
+  the fake lists the uploads asked to be posted there. It can also seed what
+  people have identified an occurrence as. Visual ID always sees an oak. Each
+  flow seeds it through `POST /fake/reset`; `src/lib.rs` lists the control
+  endpoints.
 - **Signed in without an account.** Debug builds take the server and session
   token as launch arguments, `observingUrl` and `observingToken` (intent
   extras on Android, `-observingUrl ...` arguments on iOS). Neither is saved.
@@ -99,6 +100,10 @@ adb shell am start -S -n ing.observ.app/.MainActivity \
   moment later, so until a reload brings back its copy, the app shows the
   observation as sent, with its photos from the device, and checks again
   a few times over the next 45 seconds.
+- **Identifications.** Agreeing, suggesting, and withdrawing need a
+  connection, unlike uploads. The observation's screen shows the result at
+  once, and checks a few times until the server has indexed it. Visual ID
+  sends the first photo, scaled down to 1024 pixels, to the server.
 - **Sharing.** Photos shared from another app start a new observation.
   On Android the share opens the app itself. On iOS a share extension
   copies the photos into the `group.ing.observ.app` app group and opens

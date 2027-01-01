@@ -1,0 +1,35 @@
+# Visual ID suggests taxa from the first photo, and picking one identifies
+# the occurrence.
+appId: ing.observ.app
+name: Visual ID suggests an identification from the photo
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [{"rkey": "one", "mine": false, "photos": 1}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Unidentified
+- scrollUntilVisible:
+    element: Suggest an ID
+    centerElement: true
+- tapOn: Suggest an ID
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # A tap while the sheet and keyboard slide in is lost.
+      - waitForAnimationToEnd
+      - tapOn: Visual ID
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Identify photo
+# The genus it is surer of comes before the species.
+- assertVisible: .*62% likely.*
+- assertVisible:
+    text: .*out of range.*
+    below: If you can tell which species
+- tapOn: .*Valley Oak.*
+- assertVisible: .*Test Observer · species.*

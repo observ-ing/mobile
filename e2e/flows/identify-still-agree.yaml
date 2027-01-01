@@ -1,0 +1,23 @@
+# When what the user identified has changed since, they can say that they
+# still agree, which settles it.
+appId: ing.observ.app
+name: An identification can be confirmed after the observation changes
+---
+- runScript:
+    file: ../scripts/reset.js
+    env:
+      SEED: >-
+        {"occurrences": [
+          {"rkey": "one", "mine": false, "scientificName": "Quercus agrifolia",
+           "identifications": [
+             {"scientificName": "Quercus agrifolia", "by": "me",
+              "changedSince": ["eventDate"]}]}]}
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Coast Live Oak
+- scrollUntilVisible:
+    element: Still [Aa]gree
+    centerElement: true
+- assertVisible: Date changed after this ID
+- tapOn: Still [Aa]gree
+- assertNotVisible: Date changed after this ID
+- assertNotVisible: Still [Aa]gree

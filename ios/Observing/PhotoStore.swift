@@ -25,13 +25,7 @@ final class PhotoStore: Sendable {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let properties =
             CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
+        guard let image = Self.shrunk(source, maxPixelSize: maxPixelSize) else { return nil }
         let path = UUID().uuidString + ".jpg"
         guard let destination = CGImageDestinationCreateWithURL(
             url(path) as CFURL, UTType.jpeg.identifier as CFString, 1, nil
@@ -95,6 +89,10 @@ final class PhotoStore: Sendable {
             return await submit(
                 method: method, url: url, token: token, json: json, photoPaths: photoPaths
             )
+        case let .submitPhoto(url, token, json, photoUrl, maxPixels):
+            return await submitPhoto(
+                url: url, token: token, json: json, photoURL: photoUrl, maxPixels: Int(maxPixels)
+            )
         }
     }
 
@@ -115,9 +113,56 @@ final class PhotoStore: Sendable {
             }
             body["images"] = images
         }
+        return await send(body, method: method, to: endpoint, token: token, timeout: 180)
+    }
+
+    private func submitPhoto(
+        url: String, token: String, json: String, photoURL: String, maxPixels: Int
+    ) async -> FileResult {
+        guard let endpoint = URL(string: url), let photoURL = URL(string: photoURL),
+              var body = try? JSONSerialization.jsonObject(with: Data(json.utf8))
+              as? [String: Any]
+        else { return .unsendable(message: "Invalid request") }
+        let photo: Data
+        do {
+            // Reads a photo on the device too.
+            photo = try await URLSession.shared.data(from: photoURL).0
+        } catch {
+            return photoURL.isFileURL
+                ? .unsendable(message: "The photo is missing from this device.")
+                : .failed(message: error.localizedDescription)
+        }
+        guard let image = Self.jpeg(photo, maxPixelSize: maxPixels) else {
+            return .unsendable(message: "The photo couldn't be read.")
+        }
+        body["image"] = image.base64EncodedString()
+        return await send(body, method: "POST", to: endpoint, token: token, timeout: 60)
+    }
+
+    private static func jpeg(_ data: Data, maxPixelSize: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = shrunk(source, maxPixelSize: maxPixelSize)
+        else { return nil }
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.85)
+    }
+
+    /// The image, upright, no more than `maxPixelSize` on a side.
+    private static func shrunk(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private func send(
+        _ body: [String: Any], method: String, to endpoint: URL, token: String,
+        timeout: TimeInterval
+    ) async -> FileResult {
         var request = URLRequest(url: endpoint)
         request.httpMethod = method
-        request.timeoutInterval = 180
+        request.timeoutInterval = timeout
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)

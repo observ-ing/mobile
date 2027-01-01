@@ -524,3 +524,169 @@ async fn held_pages_wait_for_release() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(uris(&next.await.unwrap()).len(), 2);
 }
+
+fn encoded(uri: &str) -> String {
+    uri.replace(':', "%3A").replace('/', "%2F")
+}
+
+async fn detail(app: &Router, uri: &str) -> Value {
+    get(app, &format!("/api/occurrences/{}", encoded(uri))).await
+}
+
+/// What the detail's identifications say, newest first.
+fn names(detail: &Value) -> Vec<&str> {
+    detail["identifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["scientific_name"].as_str().unwrap())
+        .collect()
+}
+
+async fn identify(app: &Router, uri: &str, name: &str) -> Value {
+    let cid = detail(app, uri).await["occurrence"]["cid"].clone();
+    let body = json!({
+        "occurrenceUri": uri, "occurrenceCid": cid, "scientificName": name, "taxonRank": "species",
+    });
+    let (status, saved) = send(app, Method::POST, "/api/identifications", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    saved
+}
+
+#[tokio::test]
+async fn identifications_match_the_spec_and_the_app_reads_them() {
+    let app = router(Seed::sample());
+    let contract = Contract::bundled();
+    let shown = detail(&app, SQUIRREL).await;
+    contract
+        .check_response("get", "/api/occurrences/{uri}", &shown)
+        .unwrap();
+    let read: shared::api::OccurrenceDetail = serde_json::from_value(shown).unwrap();
+    assert_eq!(read.identifications[0].scientific_name, "Sciurus griseus");
+    assert_eq!(read.identifications[0].identifier.did, OTHER_DID);
+
+    let saved = identify(&app, SQUIRREL, "Quercus agrifolia").await;
+    contract
+        .check_response("post", "/api/identifications", &saved)
+        .unwrap();
+    let shown = detail(&app, SQUIRREL).await;
+    assert_eq!(names(&shown), ["Quercus agrifolia", "Sciurus griseus"]);
+    assert_eq!(shown["identifications"][0]["uri"], saved["uri"]);
+    assert_eq!(shown["identifications"][0]["did"], USER_DID);
+
+    let url = format!(
+        "/api/identifications/{}",
+        encoded(saved["uri"].as_str().unwrap())
+    );
+    let (status, body) = send(&app, Method::DELETE, &url, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    contract
+        .check_response("delete", "/api/identifications/{uri}", &body)
+        .unwrap();
+    assert_eq!(names(&detail(&app, SQUIRREL).await), ["Sciurus griseus"]);
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/occurrences/{}", encoded("at://x/y/z")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_name_is_what_most_identifiers_last_said() {
+    let app = router(Seed::sample());
+    let seed = json!({"occurrences": [{
+        "rkey": "squirrel", "mine": false, "scientificName": "Quercus lobata",
+        "identifications": [
+            {"scientificName": "Quercus agrifolia", "by": "third"},
+            {"scientificName": "Quercus agrifolia", "by": "third"},
+        ],
+    }]});
+    let (status, body) = send(&app, Method::POST, "/fake/reset", Some(seed)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let name = |detail: &Value| {
+        detail["occurrence"]["effectiveTaxonomy"]["scientificName"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // One each, however often the third person says it.
+    assert_eq!(name(&detail(&app, SQUIRREL).await), "Quercus lobata");
+    identify(&app, SQUIRREL, "Quercus agrifolia").await;
+    assert_eq!(name(&detail(&app, SQUIRREL).await), "Quercus agrifolia");
+}
+
+#[tokio::test]
+async fn an_identification_held_from_indexing_shows_only_once_indexed() {
+    let app = router(Seed {
+        hold_indexing: true,
+        ..Seed::sample()
+    });
+    identify(&app, SQUIRREL, "Quercus agrifolia").await;
+    assert_eq!(names(&detail(&app, SQUIRREL).await).len(), 1);
+    send(&app, Method::POST, "/fake/index", None).await;
+    assert_eq!(names(&detail(&app, SQUIRREL).await).len(), 2);
+}
+
+#[tokio::test]
+async fn an_edit_marks_what_changed_since_each_identification() {
+    let app = router(Seed::sample());
+    let oak = UNIDENTIFIED.replace("unidentified", "oak");
+    let mut moved = edit(&oak, Some("Quercus agrifolia"));
+    moved["latitude"] = json!(38.0);
+    moved["eventDate"] = json!("2026-11-09");
+    send(&app, Method::PUT, "/api/occurrences", Some(moved)).await;
+    let shown = detail(&app, &oak).await;
+    // The name was the user's already, so it isn't another identification.
+    assert_eq!(names(&shown), ["Quercus agrifolia"]);
+    assert_eq!(
+        shown["identifications"][0]["changedSinceId"],
+        json!(["location"])
+    );
+    identify(&app, &oak, "Quercus agrifolia").await;
+    let shown = detail(&app, &oak).await;
+    assert_eq!(shown["identifications"][0]["changedSinceId"], json!([]));
+}
+
+#[tokio::test]
+async fn only_ones_own_identifications_can_be_withdrawn() {
+    let app = router(Seed::sample());
+    let shown = detail(&app, SQUIRREL).await;
+    let theirs = shown["identifications"][0]["uri"].as_str().unwrap();
+    let url = format!("/api/identifications/{}", encoded(theirs));
+    let (status, _) = send(&app, Method::DELETE, &url, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_jpeg_gets_suggestions_of_what_is_in_it() {
+    let app = router(Seed::sample());
+    let ask = |image: &str| json!({"image": image, "latitude": 37.8, "longitude": -122.25});
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/species-id",
+        Some(ask("/9j/4AAQSkZJRg==")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Contract::bundled()
+        .check_response("post", "/api/species-id", &body)
+        .unwrap();
+    let read: shared::api::SpeciesId = serde_json::from_value(body).unwrap();
+    assert_eq!(read.fallback.unwrap().scientific_name, "Quercus");
+    assert_eq!(read.suggestions[1].in_range, Some(false));
+
+    // The start of a PNG, which the apps should have converted.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/species-id",
+        Some(ask("iVBORw0KGgo=")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

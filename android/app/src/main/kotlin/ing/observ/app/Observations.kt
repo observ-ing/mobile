@@ -70,7 +70,6 @@ import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Surface
@@ -86,7 +85,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -101,8 +99,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -111,7 +107,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -121,8 +116,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -132,14 +125,12 @@ import androidx.navigation.NavHostController
 import androidx.photopicker.activity.PickMultipleVisualMedia
 import androidx.photopicker.activity.PickVisualMedia
 import androidx.photopicker.activity.PickVisualMediaRequest
-import coil3.compose.AsyncImage
 import ing.observ.app.types.DraftStatus
 import ing.observ.app.types.DraftView
 import ing.observ.app.types.Event
 import ing.observ.app.types.Fix
 import ing.observ.app.types.NewPhoto
 import ing.observ.app.types.Photo
-import ing.observ.app.types.TaxonPick
 import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -1035,7 +1026,7 @@ private fun DeletionScreen(core: Core, navigation: NavHostController, draft: Dra
 }
 
 /** What [Thumbnail] loads for [photo]: its file on the device, or its URL on the server. */
-private fun Core.image(photo: Photo): Any = when (photo) {
+fun Core.image(photo: Photo): Any = when (photo) {
     is Photo.Local -> photos.file(photo.value)
     is Photo.Remote -> photo.value.url
 }
@@ -1082,110 +1073,6 @@ private fun RemovablePhoto(
                 Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape)
                     .padding(4.dp).size(16.dp),
                 tint = Color.White,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
-    var query by remember { mutableStateOf("") }
-    val focus = remember { FocusRequester() }
-    DisposableEffect(Unit) { onDispose { core.update(Event.SearchTaxa("")) } }
-    // Picking a species means typing its name, so start there.
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = {
-                            query = it
-                            core.update(Event.SearchTaxa(it))
-                        },
-                        placeholder = { Text("Species name") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 16.dp)
-                            .focusRequester(focus),
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = { navigation.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize()) {
-            if (!core.view.online) {
-                item {
-                    Text(
-                        "Searching for species needs a connection. You can add it later.",
-                        Modifier.padding(16.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            // Different taxa can share a scientific name, so the whole
-            // record identifies a result. Keys must be Bundle-friendly,
-            // so use the data class's string form, which covers every field.
-            items(core.view.taxonResults, key = { it.taxon.toString() }) { result ->
-                val taxon = result.taxon
-                ListItem(
-                    leadingContent = { TaxonThumbnail(taxon) },
-                    supportingContent = {
-                        Text(
-                            if (taxon.commonName == null) AnnotatedString(taxon.rank)
-                            else buildAnnotatedString {
-                                append(result.nameParts.styled())
-                                append(" · ${taxon.rank}")
-                            },
-                        )
-                    },
-                    modifier = Modifier.clickable {
-                        core.update(Event.SetTaxon(draftId, taxon))
-                        navigation.popBackStack()
-                    },
-                ) {
-                    taxon.commonName?.let { Text(it) } ?: TaxonName(result.nameParts)
-                }
-            }
-            item {
-                ListItem(
-                    supportingContent = { Text("Leave the species for later") },
-                    modifier = Modifier.clickable {
-                        core.update(Event.SetTaxon(draftId, null))
-                        navigation.popBackStack()
-                    },
-                ) { Text("Unknown") }
-            }
-        }
-    }
-}
-
-/**
- * A taxon's photo from the search, cropped square. The square stays tinted
- * while it loads or when there is no photo, so the names in a list line up.
- */
-@Composable
-fun TaxonThumbnail(taxon: TaxonPick) {
-    val shape = RoundedCornerShape(4.dp)
-    Box(
-        Modifier.size(40.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
-    ) {
-        taxon.photoUrl?.let {
-            AsyncImage(
-                model = it,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
             )
         }
     }

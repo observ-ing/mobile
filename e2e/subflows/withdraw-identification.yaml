@@ -1,0 +1,17 @@
+# On the detail screen, withdraw the user's identification, and confirm it.
+appId: ing.observ.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: Withdraw Your ID
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: Withdraw
+- assertVisible: Withdraw your identification\?
+- tapOn:
+    text: Withdraw
+    below: It's removed from this observation.*

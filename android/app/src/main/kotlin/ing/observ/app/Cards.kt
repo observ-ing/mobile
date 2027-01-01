@@ -30,16 +30,9 @@ fun SectionCard(
     arrangement: Arrangement.Vertical = Arrangement.Top,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     Card(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSystemInDarkTheme()) {
-                colors.surfaceContainerHigh
-            } else {
-                colors.surfaceContainerLowest
-            },
-        ),
+        colors = CardDefaults.cardColors(containerColor = Sections.card),
     ) {
         Column(padding, arrangement, content = content)
     }
@@ -56,6 +49,14 @@ object Sections {
             MaterialTheme.colorScheme.surface
         } else {
             MaterialTheme.colorScheme.surfaceContainer
+        }
+
+    /** What stands out from the [background]: a card, or a row in a group. */
+    val card: Color
+        @Composable get() = if (isSystemInDarkTheme()) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
         }
 
     /**

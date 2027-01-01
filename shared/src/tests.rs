@@ -15,6 +15,9 @@ use crate::{
     names::NamePart,
 };
 
+mod identifications;
+mod visual_id;
+
 /// Runs the app the way a shell would: collects the effects each update asks
 /// for and feeds resolved effects' events back in.
 #[derive(Default)]
@@ -184,7 +187,7 @@ impl Shell {
             .filter_map(|e| match e {
                 Effect::File(r) => match &r.operation {
                     FileOperation::Delete { photo_paths } => Some(photo_paths.clone()),
-                    FileOperation::Submit { .. } => None,
+                    FileOperation::Submit { .. } | FileOperation::SubmitPhoto { .. } => None,
                 },
                 _ => None,
             })

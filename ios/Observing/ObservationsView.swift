@@ -606,7 +606,12 @@ struct DraftEditor: View {
             }
             Section {
                 NavigationLink {
-                    TaxonSearch(draftID: id)
+                    TaxonSearch(photo: draft.photos.isEmpty ? nil : .draft(id)) { taxon in
+                        core.update(.setTaxon(id: id, taxon: taxon))
+                    } footer: {
+                        DraftTaxonFooter(draftID: id)
+                    }
+                    .navigationTitle("Species")
                 } label: {
                     LabeledContent("Species") {
                         DraftTaxonName(draft: draft)
@@ -752,50 +757,19 @@ struct DeletionView: View {
     }
 }
 
-struct TaxonSearch: View {
+/// Leaves the draft without a species.
+private struct DraftTaxonFooter: View {
     @Environment(Core.self) private var core
     @Environment(\.dismiss) private var dismiss
     let draftID: String
-    @State private var query = ""
-    @FocusState private var searching: Bool
 
     var body: some View {
-        List {
-            if !core.view.online {
-                Label("Searching for species needs a connection. You can add it later.",
-                      systemImage: "wifi.slash")
-                    .foregroundStyle(.secondary)
-            }
-            // Different taxa can share a scientific name, so the whole
-            // record is the key.
-            ForEach(core.view.taxonResults, id: \.self) { result in
-                Button {
-                    core.update(.setTaxon(id: draftID, taxon: result.taxon))
-                    dismiss()
-                } label: {
-                    TaxonLabel(result: result)
-                }
-                .tint(.primary)
-            }
-            Section {
-                Button("Unknown", role: .destructive) {
-                    core.update(.setTaxon(id: draftID, taxon: nil))
-                    dismiss()
-                }
+        Section {
+            Button("Unknown", role: .destructive) {
+                core.update(.setTaxon(id: draftID, taxon: nil))
+                dismiss()
             }
         }
-        .navigationTitle("Species")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(
-            text: $query, placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Name"
-        )
-        .searchFocused($searching)
-        .autocorrectionDisabled()
-        // Picking a species means typing its name, so start there.
-        .onAppear { searching = true }
-        .onChange(of: query) { core.update(.searchTaxa(query: query)) }
-        .onDisappear { core.update(.searchTaxa(query: "")) }
     }
 }
 

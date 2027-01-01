@@ -36,6 +36,76 @@ pub struct Preferences {
     pub crosspost_inaturalist_require_photos: Option<bool>,
 }
 
+/// The parts of `GET /api/occurrences/{uri}` this app uses.
+#[derive(Deserialize, Debug)]
+pub struct OccurrenceDetail {
+    pub occurrence: Occurrence,
+    /// Newest first.
+    pub identifications: Vec<Identification>,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Identification {
+    pub uri: String,
+    pub scientific_name: String,
+    #[serde(default)]
+    pub taxon_rank: Option<String>,
+    #[serde(default)]
+    pub kingdom: Option<String>,
+    #[serde(default)]
+    pub taxon_id: Option<String>,
+    /// `None` only for one this app has posted and the server hasn't listed.
+    #[serde(default)]
+    pub date_identified: Option<String>,
+    pub identifier: Observer,
+    /// What the observer has changed on the occurrence since, as field
+    /// names such as `eventDate`. `None` when the server can't tell.
+    #[serde(default, rename = "changedSinceId")]
+    pub changed_since_id: Option<Vec<String>>,
+}
+
+/// The parts of the answer to `POST /api/species-id` this app uses.
+#[derive(Deserialize, Debug)]
+pub struct SpeciesId {
+    pub suggestions: Vec<SpeciesSuggestion>,
+    /// A broader taxon, when no species is likely enough but it is.
+    #[serde(default)]
+    pub fallback: Option<RankFallback>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeciesSuggestion {
+    pub scientific_name: String,
+    /// How alike the photo and the species are, from 0 to 1.
+    pub confidence: f64,
+    #[serde(default)]
+    pub common_name: Option<String>,
+    #[serde(default)]
+    pub kingdom: Option<String>,
+    /// Whether it is known from where the photo was taken; `None` if unknown.
+    #[serde(default)]
+    pub in_range: Option<bool>,
+    /// The taxon search's record of it, if it has one.
+    #[serde(default)]
+    pub taxon_match: Option<TaxonPick>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RankFallback {
+    pub rank: String,
+    pub scientific_name: String,
+    /// How likely the photo is of something in it, from 0 to 1.
+    pub confidence: f64,
+    #[serde(default)]
+    pub common_name: Option<String>,
+    #[serde(default)]
+    pub kingdom: Option<String>,
+    #[serde(default)]
+    pub taxon_match: Option<TaxonPick>,
+}
+
 /// The answer to creating or updating a record.
 #[derive(Deserialize, Debug)]
 pub struct SavedRecord {
@@ -99,6 +169,29 @@ pub struct Observer {
     pub avatar: Option<String>,
 }
 
+impl Observer {
+    /// The display name, else the handle, else the DID.
+    pub fn name(&self) -> &str {
+        // The appview sends "" for an account with no display name.
+        [&self.display_name, &self.handle]
+            .into_iter()
+            .flatten()
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or(&self.did)
+    }
+}
+
+impl From<&User> for Observer {
+    fn from(user: &User) -> Self {
+        Self {
+            did: user.did.clone(),
+            handle: Some(user.handle.clone()),
+            display_name: user.display_name.clone(),
+            avatar: user.avatar.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Taxonomy {
@@ -111,6 +204,19 @@ pub struct Taxonomy {
     pub rank: Option<String>,
     #[serde(default)]
     pub kingdom: Option<String>,
+}
+
+impl Taxonomy {
+    pub fn taxon(&self) -> TaxonPick {
+        TaxonPick {
+            scientific_name: self.scientific_name.clone(),
+            common_name: self.vernacular_name.clone(),
+            rank: self.rank.clone().unwrap_or_default(),
+            kingdom: self.kingdom.clone(),
+            taxon_id: self.taxon_id.clone(),
+            photo_url: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -194,14 +300,7 @@ impl Occurrence {
             uncertainty_meters: self.location.as_ref().and_then(|l| l.uncertainty_meters),
             event_date: self.event_date.clone(),
             remarks: self.occurrence_remarks.clone().unwrap_or_default(),
-            taxon: self.effective_taxonomy.as_ref().map(|t| TaxonPick {
-                scientific_name: t.scientific_name.clone(),
-                common_name: t.vernacular_name.clone(),
-                rank: t.rank.clone().unwrap_or_default(),
-                kingdom: t.kingdom.clone(),
-                taxon_id: t.taxon_id.clone(),
-                photo_url: None,
-            }),
+            taxon: self.effective_taxonomy.as_ref().map(Taxonomy::taxon),
             status: crate::model::DraftStatus::Editing,
             deleting: false,
             passthrough: crate::model::Passthrough {
@@ -266,12 +365,7 @@ impl Occurrence {
         let blank = Self {
             uri,
             cid: None,
-            observer: Observer {
-                did: observer.did.clone(),
-                handle: Some(observer.handle.clone()),
-                display_name: observer.display_name.clone(),
-                avatar: observer.avatar.clone(),
-            },
+            observer: observer.into(),
             community_id: None,
             effective_taxonomy: None,
             event_date: None,
@@ -353,9 +447,35 @@ pub fn taxa_url(base: &str, query: &str) -> String {
     format!("{base}/api/taxa/search?q={}", encode(query))
 }
 
-/// Where an occurrence is deleted.
+/// Where an occurrence and its identifications are read, and where it is
+/// deleted.
 pub fn occurrence_url(base: &str, uri: &str) -> String {
     format!("{base}/api/occurrences/{}", encode(uri))
+}
+
+/// Where an identification is deleted.
+pub fn identification_url(base: &str, uri: &str) -> String {
+    format!("{base}/api/identifications/{}", encode(uri))
+}
+
+/// The JSON body for identifying revision `cid` of the occurrence at `uri`.
+pub fn identification_body(uri: &str, cid: &str, taxon: &TaxonPick) -> Value {
+    let mut body = json!({
+        "occurrenceUri": uri,
+        "occurrenceCid": cid,
+        "scientificName": taxon.scientific_name,
+    });
+    let rank = Some(&taxon.rank).filter(|r| !r.is_empty());
+    for (key, value) in [
+        ("taxonRank", rank),
+        ("kingdom", taxon.kingdom.as_ref()),
+        ("taxonId", taxon.taxon_id.as_ref()),
+    ] {
+        if let Some(value) = value {
+            body[key] = json!(value);
+        }
+    }
+    body
 }
 
 pub fn profile_feed_url(base: &str, did: &str) -> String {

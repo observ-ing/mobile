@@ -866,13 +866,17 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
             pageSpacing = 16.dp,
             // An index past the end only while the pager catches up.
             key = { latestPages.getOrNull(it)?.uri ?: it },
-        ) { page -> latestPages.getOrNull(page)?.let { OccurrenceDetails(it, navigation) } }
+        ) { page -> latestPages.getOrNull(page)?.let { OccurrenceDetails(core, it, navigation) } }
     }
 }
 
 /** An occurrence's photos and details, scrolling down the screen. */
 @Composable
-private fun OccurrenceDetails(occurrence: OccurrenceView, navigation: NavHostController) {
+private fun OccurrenceDetails(
+    core: Core,
+    occurrence: OccurrenceView,
+    navigation: NavHostController,
+) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(bottom = 16.dp),
@@ -937,6 +941,7 @@ private fun OccurrenceDetails(occurrence: OccurrenceView, navigation: NavHostCon
         occurrence.remarks?.takeIf(String::isNotBlank)?.let {
             SectionCard(Modifier.padding(16.dp)) { Detail("Notes", it) }
         }
+        IdentificationsCard(core, occurrence) { navigation.openIdentify(occurrence.uri) }
         val latitude = occurrence.latitude
         val longitude = occurrence.longitude
         if (latitude != null && longitude != null) {
