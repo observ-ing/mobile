@@ -134,7 +134,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -731,12 +731,20 @@ private fun FiltersSheet(core: Core, onDismiss: () -> Unit) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            for (result in core.view.taxonResults.filter { it.scientificName != taxon }.take(5)) {
+            for (result in core.view.taxonResults.filter { it.taxon.scientificName != taxon }.take(5)) {
+                val pick = result.taxon
                 ListItem(
-                    leadingContent = { TaxonThumbnail(result) },
-                    supportingContent = { Text("${result.scientificName} · ${result.rank}") },
-                    modifier = Modifier.clickable { taxon = result.scientificName },
-                ) { Text(result.commonName ?: result.scientificName) }
+                    leadingContent = { TaxonThumbnail(pick) },
+                    supportingContent = {
+                        Text(buildAnnotatedString {
+                            append(result.nameParts.styled())
+                            append(" · ${pick.rank}")
+                        })
+                    },
+                    modifier = Modifier.clickable { taxon = pick.scientificName },
+                ) {
+                    pick.commonName?.let { Text(it) } ?: TaxonName(result.nameParts)
+                }
             }
             OutlinedButton(onClick = { pickDates = true }, Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.DateRange, null)
@@ -831,7 +839,7 @@ fun OccurrenceScreen(core: Core, navigation: NavHostController, uri: String) {
             TopAppBar(
                 colors = Sections.appBarColors(),
                 scrollBehavior = scrolling,
-                title = { Text(occurrence?.title.orEmpty()) },
+                title = { TaxonName(occurrence?.titleParts.orEmpty()) },
                 navigationIcon = {
                     IconButton(onClick = { navigation.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
@@ -898,12 +906,11 @@ private fun OccurrenceDetails(occurrence: OccurrenceView, navigation: NavHostCon
         }
         SectionCard(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Column {
-                Text(occurrence.title, style = MaterialTheme.typography.headlineSmall)
+                TaxonName(occurrence.titleParts, style = MaterialTheme.typography.headlineSmall)
                 occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
-                    Text(
-                        it,
+                    TaxonName(
+                        occurrence.scientificNameParts,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontStyle = FontStyle.Italic,
                     )
                 }
             }

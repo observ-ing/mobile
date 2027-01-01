@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
@@ -318,7 +317,7 @@ fun OccurrenceItem(occurrence: OccurrenceView, modifier: Modifier = Modifier) {
         supportingContent = {
             Column {
                 occurrence.scientificName?.takeIf { it != occurrence.title }?.let {
-                    Text(it, fontStyle = FontStyle.Italic)
+                    TaxonName(occurrence.scientificNameParts)
                 }
                 Text(
                     listOfNotNull(occurrence.observer, Dates.display(occurrence.eventDate))
@@ -327,5 +326,5 @@ fun OccurrenceItem(occurrence: OccurrenceView, modifier: Modifier = Modifier) {
                 )
             }
         },
-    ) { Text(occurrence.title) }
+    ) { TaxonName(occurrence.titleParts) }
 }

@@ -497,11 +497,11 @@ struct FiltersView: View {
                     // Different taxa can share a scientific name, so the
                     // whole record is the key.
                     ForEach(core.view.taxonResults, id: \.self) { result in
-                        if result.scientificName != taxon {
+                        if result.taxon.scientificName != taxon {
                             Button {
-                                taxon = result.scientificName
+                                taxon = result.taxon.scientificName
                             } label: {
-                                TaxonLabel(taxon: result)
+                                TaxonLabel(result: result)
                             }
                             .tint(.primary)
                         }
@@ -567,7 +567,9 @@ struct FiltersView: View {
 }
 
 struct TaxonLabel: View {
-    let taxon: TaxonPick
+    let result: TaxonResult
+
+    private var taxon: TaxonPick { result.taxon }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -581,11 +583,17 @@ struct TaxonLabel: View {
             .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 4))
             VStack(alignment: .leading) {
-                Text(taxon.commonName ?? taxon.scientificName)
-                Text(taxon.commonName == nil
-                     ? taxon.rank : "\(taxon.scientificName) · \(taxon.rank)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let common = taxon.commonName {
+                    Text(common)
+                    Text(result.nameParts.styled + AttributedString(" · \(taxon.rank)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    TaxonName(parts: result.nameParts)
+                    Text(taxon.rank)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -684,9 +692,9 @@ struct OccurrenceDetail: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(shown.title).font(.title2).bold()
+                    TaxonName(parts: shown.titleParts).font(.title2).bold()
                     if let name = shown.scientificName, name != shown.title {
-                        Text(name).italic().foregroundStyle(.secondary)
+                        TaxonName(parts: shown.scientificNameParts).foregroundStyle(.secondary)
                     }
                 }
                 LabeledContent("Observer", value: shown.observer)

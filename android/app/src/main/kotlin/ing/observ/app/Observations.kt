@@ -121,6 +121,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -363,7 +365,19 @@ private fun DraftItem(
             }
         },
     ) {
-        Text(draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown")
+        DraftTaxonName(draft)
+    }
+}
+
+/** The draft's taxon by its common name, else its scientific name, else "Unknown". */
+@Composable
+private fun DraftTaxonName(draft: DraftView) {
+    val taxon = draft.taxon
+    val common = taxon?.commonName
+    when {
+        common != null -> Text(common)
+        taxon != null -> TaxonName(draft.taxonNameParts)
+        else -> Text("Unknown")
     }
 }
 
@@ -629,15 +643,13 @@ fun DraftScreen(
                         // None rather than an empty one, which the row would
                         // make room for.
                         supportingContent = draft.taxon?.takeIf { it.commonName != null }
-                            ?.let { taxon -> { Text(taxon.scientificName) } },
+                            ?.let { { TaxonName(draft.taxonNameParts) } },
                         colors = rowColors,
                         modifier = Modifier.clickable(!uploading) {
                             navigation.navigate("draft/$id/taxon")
                         },
                     ) {
-                        Text(
-                            draft.taxon?.commonName ?: draft.taxon?.scientificName ?: "Unknown",
-                        )
+                        DraftTaxonName(draft)
                     }
                     ListItem(
                         leadingContent = { Icon(Icons.Filled.Event, null) },
@@ -1122,20 +1134,26 @@ fun TaxonScreen(core: Core, navigation: NavHostController, draftId: String) {
             // Different taxa can share a scientific name, so the whole
             // record identifies a result. Keys must be Bundle-friendly,
             // so use the data class's string form, which covers every field.
-            items(core.view.taxonResults, key = { it.toString() }) { taxon ->
+            items(core.view.taxonResults, key = { it.taxon.toString() }) { result ->
+                val taxon = result.taxon
                 ListItem(
                     leadingContent = { TaxonThumbnail(taxon) },
                     supportingContent = {
                         Text(
-                            if (taxon.commonName == null) taxon.rank
-                            else "${taxon.scientificName} · ${taxon.rank}",
+                            if (taxon.commonName == null) AnnotatedString(taxon.rank)
+                            else buildAnnotatedString {
+                                append(result.nameParts.styled())
+                                append(" · ${taxon.rank}")
+                            },
                         )
                     },
                     modifier = Modifier.clickable {
                         core.update(Event.SetTaxon(draftId, taxon))
                         navigation.popBackStack()
                     },
-                ) { Text(taxon.commonName ?: taxon.scientificName) }
+                ) {
+                    taxon.commonName?.let { Text(it) } ?: TaxonName(result.nameParts)
+                }
             }
             item {
                 ListItem(

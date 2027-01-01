@@ -42,9 +42,11 @@ struct OccurrenceRow: View {
         HStack(spacing: 12) {
             Thumbnail(url: occurrence.thumbUrl.flatMap(URL.init))
             VStack(alignment: .leading, spacing: 2) {
-                Text(occurrence.title).font(.headline)
+                TaxonName(parts: occurrence.titleParts).font(.headline)
                 if let name = occurrence.scientificName, name != occurrence.title {
-                    Text(name).font(.subheadline).italic().foregroundStyle(.secondary)
+                    TaxonName(parts: occurrence.scientificNameParts)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 Text([occurrence.observer, Dates.display(occurrence.eventDate)]
                     .compactMap { $0 }.joined(separator: " · "))
