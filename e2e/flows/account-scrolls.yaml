@@ -1,0 +1,22 @@
+# Everything in Account can be reached on a screen too short to show it all,
+# as in landscape.
+appId: ing.observ.app
+name: Account scrolls on a short screen
+onFlowComplete:
+  - setOrientation: PORTRAIT
+---
+- runScript:
+    file: ../scripts/reset.js
+- runFlow: ../subflows/launch-signed-in.yaml
+- setOrientation: LANDSCAPE_LEFT
+- tapOn: Account
+- assertVisible: .*Test Observer.*
+- scrollUntilVisible:
+    element: .*Report a [Bb]ug or [Ii]dea.*
+# Android puts signing out last.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - scrollUntilVisible:
+          element: Sign out

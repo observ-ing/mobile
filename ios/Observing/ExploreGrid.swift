@@ -487,7 +487,12 @@ private struct OccurrenceCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             HStack(spacing: 6) {
-                Avatar(occurrence: occurrence)
+                Avatar(
+                    name: occurrence.observer,
+                    url: occurrence.observerAvatar,
+                    size: 20,
+                    font: .caption2
+                )
                 // A single column has room for whose it is.
                 let meta = size == .extraLarge
                     ? [occurrence.observer, date].compactMap { $0 }.joined(separator: " · ")
@@ -569,24 +574,27 @@ private struct CardTitle: View {
     }
 }
 
-/// The observer's avatar, with their initial underneath until it loads.
-private struct Avatar: View {
-    let occurrence: OccurrenceView
+/// Someone's avatar, with their initial underneath until it loads.
+struct Avatar: View {
+    let name: String
+    let url: String?
+    let size: CGFloat
+    let font: Font
 
     var body: some View {
         Circle()
             .fill(Color.accentColor.opacity(0.2))
             .overlay {
-                Text(occurrence.observer.prefix(1).uppercased())
-                    .font(.caption2.weight(.semibold))
+                Text(name.prefix(1).uppercased())
+                    .font(font.weight(.semibold))
                     .foregroundStyle(.tint)
             }
             .overlay {
-                if let avatar = occurrence.observerAvatar {
-                    CachedImage(url: URL(string: avatar)) { Color.clear }
+                if let url {
+                    CachedImage(url: URL(string: url)) { Color.clear }
                 }
             }
-            .frame(width: 20, height: 20)
+            .frame(width: size, height: size)
             .clipShape(.circle)
             .accessibilityHidden(true)
     }

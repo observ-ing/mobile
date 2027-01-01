@@ -65,9 +65,11 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -485,7 +487,12 @@ private fun CardDetails(occurrence: OccurrenceView, date: String?, showObserver:
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(occurrence)
+            Avatar(
+                occurrence.observer,
+                occurrence.observerAvatar,
+                20.dp,
+                MaterialTheme.typography.labelSmall,
+            )
             // A single column has room for whose it is.
             val meta = if (showObserver) {
                 listOfNotNull(occurrence.observer, date).joinToString(" · ")
@@ -596,22 +603,24 @@ private fun subtitle(occurrence: OccurrenceView): AnnotatedString = when {
     else -> AnnotatedString(occurrence.rank?.replaceFirstChar { it.uppercase() }.orEmpty())
 }
 
-/** The observer's avatar, with their initial underneath until it loads. */
+/** Someone's avatar, with their initial underneath until it loads. */
 @Composable
-private fun Avatar(occurrence: OccurrenceView) {
+fun Avatar(name: String, avatar: String?, size: Dp, initialStyle: TextStyle) {
     Box(
-        Modifier.size(20.dp).clip(CircleShape)
-            .background(MaterialTheme.colorScheme.secondaryContainer),
+        Modifier.size(size).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            // Who it is gets read out from the text around it, not the initial.
+            .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            occurrence.observer.take(1).uppercase(),
-            style = MaterialTheme.typography.labelSmall,
+            name.take(1).uppercase(),
+            style = initialStyle,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
         )
-        if (occurrence.observerAvatar != null) {
+        if (avatar != null) {
             AsyncImage(
-                model = occurrence.observerAvatar,
+                model = avatar,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

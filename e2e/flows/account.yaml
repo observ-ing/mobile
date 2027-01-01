@@ -1,0 +1,19 @@
+# Account leads with who's signed in. It says nothing about uploads while
+# there are none waiting, and signing out leaves the sign-in form in place.
+appId: ing.observ.app
+name: Account shows who is signed in
+---
+- runScript:
+    file: ../scripts/reset.js
+- runFlow: ../subflows/launch-signed-in.yaml
+- tapOn: Account
+- assertVisible: .*Test Observer.*
+- assertVisible: .*@me\.test.*
+- assertNotVisible: .*Signed in as.*
+- assertNotVisible: .*[Nn]ot yet uploaded.*
+- assertNotVisible: .*Connection.*
+- scrollUntilVisible:
+    element: Sign [Oo]ut
+- tapOn: Sign [Oo]ut
+- assertVisible: Sign [Ii]n
+- assertNotVisible: .*@me\.test.*

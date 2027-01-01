@@ -28,11 +28,11 @@ struct AccountView: View {
                 if core.view.signedIn {
                     Section {
                         if let user = core.view.user {
-                            LabeledContent("Signed in as", value: user.displayName ?? user.handle)
-                            LabeledContent("Handle", value: "@\(user.handle)")
+                            ProfileRow(user: user)
                         } else {
                             Text("Signed in").foregroundStyle(.secondary)
                         }
+                        if !core.view.drafts.isEmpty { UploadsRow(view: core.view) }
                     }
                     Section {
                         Button("Sign Out", role: .destructive) {
@@ -60,6 +60,9 @@ struct AccountView: View {
                             : "Signing in needs a connection. You can still record observations."))
                             .foregroundStyle(error == nil ? Color.secondary : Color.red)
                     }
+                    if !core.view.drafts.isEmpty {
+                        Section { UploadsRow(view: core.view) }
+                    }
                 }
                 Section {
                     Picker("Grid Size", selection: gridSize) {
@@ -71,10 +74,6 @@ struct AccountView: View {
                 } footer: {
                     Text("Automatic picks Medium on narrow screens and Large on wide ones, "
                         + "like iPad or iPhone in landscape. You can also pinch the grid.")
-                }
-                Section {
-                    LabeledContent("Connection", value: core.view.online ? "Online" : "Offline")
-                    LabeledContent("Not yet uploaded", value: "\(core.view.drafts.count)")
                 }
                 Section {
                     Link(destination: Self.newIssueURL) {
@@ -140,6 +139,62 @@ struct AccountView: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+/// Who's signed in.
+private struct ProfileRow: View {
+    let user: User
+
+    /// The appview sends "" for an account with no display name.
+    private var displayName: String? {
+        user.displayName.flatMap {
+            $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Avatar(name: displayName ?? user.handle, url: user.avatar, size: 40, font: .headline)
+            VStack(alignment: .leading) {
+                Text(displayName ?? user.handle)
+                if displayName != nil {
+                    Text("@\(user.handle)").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// How many observations haven't uploaded, and what they're waiting for.
+private struct UploadsRow: View {
+    let view: ViewModel
+
+    private var status: String {
+        if view.drafts.contains(where: { $0.status == .uploading }) { return "Uploading" }
+        // Only ones the user hasn't uploaded, or that failed.
+        if !view.drafts.contains(where: { $0.status == .queued }) {
+            return "Kept on this device until you upload"
+        }
+        if !view.online { return "Waiting for a connection" }
+        if !view.signedIn { return "Waiting for you to sign in" }
+        return "Waiting to upload"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            // As wide as the avatar, so the two rows' text lines up.
+            Image(systemName: "icloud.and.arrow.up")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 40)
+            VStack(alignment: .leading) {
+                Text("\(view.drafts.count) not yet uploaded")
+                Text(status).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

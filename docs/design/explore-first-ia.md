@@ -79,8 +79,8 @@ segment in the existing `Picker`, not a fourth group.
   other filters.
 - **Signed out:** no All / Yours control and no Observer option. The avatar opens the sign-in form
   in the Account sheet.
-- **Account sheet:** profile, connection status, sign out. "Your observations" is no longer
-  listed here.
+- **Account sheet:** profile, sign out, and, while any observations haven't uploaded, how many
+  and what they're waiting for. "Your observations" is no longer listed here.
 - **Offline:** unchanged from today.
 
 ## Decisions still open

@@ -5,19 +5,25 @@ import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuGroup
@@ -26,18 +32,18 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -60,8 +66,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import ing.observ.app.types.DraftStatus
 import ing.observ.app.types.Event
 import ing.observ.app.types.GridSize
+import ing.observ.app.types.User
+import ing.observ.app.types.ViewModel
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -101,36 +110,24 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        // Square, since the rows' color differs from the sheet's: rounded
-        // corners would leave notches of the sheet where rows meet.
-        val rowShapes = ListItemDefaults.shapes(shape = RectangleShape)
-        Column(Modifier.padding(bottom = 24.dp)) {
+    // Fully open, so signing out at the bottom is in view.
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Lines up with the text in the rows.
             Text(
                 "Account",
-                Modifier.padding(horizontal = 24.dp),
+                Modifier.padding(horizontal = 16.dp),
                 style = MaterialTheme.typography.titleLarge,
             )
-            if (view.signedIn) {
-                val user = view.user
-                ListItem(
-                    overlineContent = { Text("Signed in as") },
-                    supportingContent = { user?.let { Text("@${it.handle}") } },
-                    shapes = rowShapes,
-                ) { Text(user?.displayName ?: user?.handle ?: "…") }
-                OutlinedButton(
-                    onClick = {
-                        forgetSessionCookie()
-                        core.signOut()
-                    },
-                    modifier = Modifier.padding(16.dp),
-                ) { Text("Sign out") }
-                Text(
-                    "Observations on this device that haven't uploaded are kept.",
-                    Modifier.padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            } else {
+            if (!view.signedIn) {
                 OutlinedTextField(
                     value = handle,
                     onValueChange = { handle = it },
@@ -143,7 +140,8 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
                             error ?: if (view.online) {
                                 "You'll approve the sign-in with your account provider."
                             } else {
-                                "Signing in needs a connection. You can still record observations."
+                                "Signing in needs a connection. You can still record " +
+                                    "observations."
                             },
                         )
                     },
@@ -154,37 +152,60 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
                         imeAction = ImeAction.Go,
                     ),
                     keyboardActions = KeyboardActions(onGo = { signIn() }),
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     onClick = ::signIn,
                     enabled = handle.isNotBlank() && !starting && view.online,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) { Text("Sign in") }
             }
-            Text(
-                "Display",
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
+            RowGroup(
+                buildList {
+                    if (view.signedIn) add { shapes -> ProfileRow(view.user, shapes) }
+                    if (view.drafts.isNotEmpty()) add { shapes -> UploadsRow(view, shapes) }
+                },
             )
-            GridSizeSetting(view.gridSize, rowShapes) { core.update(Event.SetGridSize(it)) }
-            ListItem(
-                overlineContent = { Text("Connection") },
-                shapes = rowShapes,
-            ) { Text(if (view.online) "Online" else "Offline") }
-            ListItem(
-                overlineContent = { Text("Not yet uploaded") },
-                shapes = rowShapes,
-            ) { Text("${view.drafts.size}") }
             val links = LocalUriHandler.current
-            ListItem(
-                supportingContent = { Text("Opens a new issue on GitHub.") },
-                leadingContent = { Icon(Icons.Outlined.BugReport, null) },
-                trailingContent = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
-                shapes = rowShapes,
-                modifier = Modifier.clickable { links.openUri(NEW_ISSUE_URL) },
-            ) { Text("Report a bug or idea") }
+            RowGroup(
+                listOf(
+                    { shapes ->
+                        GridSizeSetting(view.gridSize, shapes) {
+                            core.update(Event.SetGridSize(it))
+                        }
+                    },
+                    { shapes ->
+                        SegmentedListItem(
+                            onClick = { links.openUri(NEW_ISSUE_URL) },
+                            shapes = shapes,
+                            colors = rowColors(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            leadingContent = { RowIcon(Icons.Outlined.BugReport) },
+                            trailingContent = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                            supportingContent = { Text("Opens a new issue on GitHub") },
+                        ) { Text("Report a bug or idea") }
+                    },
+                ),
+            )
+            if (view.signedIn) {
+                RowGroup(
+                    listOf { shapes ->
+                        SegmentedListItem(
+                            onClick = {
+                                forgetSessionCookie()
+                                core.signOut()
+                            },
+                            shapes = shapes,
+                            colors = rowColors(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            leadingContent = { RowIcon(Icons.AutoMirrored.Filled.Logout) },
+                            supportingContent = {
+                                Text("Keeps observations that haven't uploaded")
+                            },
+                        ) { Text("Sign out") }
+                    },
+                )
+            }
         }
     }
     authorizeUrl?.let { url ->
@@ -201,6 +222,79 @@ fun AccountSheet(core: Core, onDismiss: () -> Unit) {
 
 /** Where bugs and ideas for the app are reported. */
 private const val NEW_ISSUE_URL = "https://github.com/observ-ing/mobile/issues/new"
+
+/** Rows set close together, with the group's outer corners rounded. Nothing when empty. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RowGroup(rows: List<@Composable (ListItemShapes) -> Unit>) {
+    if (rows.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+        rows.forEachIndexed { index, row ->
+            row(ListItemDefaults.segmentedShapes(index, rows.size))
+        }
+    }
+}
+
+/**
+ * Brighter than the sheet in every theme. The default, `surface`, is the
+ * sheet's own color in the brand's dark theme, which would hide the groups.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun rowColors() =
+    ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright)
+
+/** The avatar's width, which the icons are centered in so every row's text lines up. */
+private val leadingWidth = 40.dp
+
+@Composable
+private fun RowIcon(icon: ImageVector) {
+    Box(Modifier.width(leadingWidth), contentAlignment = Alignment.Center) { Icon(icon, null) }
+}
+
+/** Who's signed in. [user] is null until the server has answered. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ProfileRow(user: User?, shapes: ListItemShapes) {
+    // The appview sends "" for an account with no display name.
+    val displayName = user?.displayName?.takeIf(String::isNotBlank)
+    val name = displayName ?: user?.handle ?: "Signed in"
+    SegmentedListItem(
+        shapes = shapes,
+        colors = rowColors(),
+        verticalAlignment = Alignment.CenterVertically,
+        leadingContent = {
+            Avatar(name, user?.avatar, leadingWidth, MaterialTheme.typography.titleMedium)
+        },
+        supportingContent = displayName?.let { { Text("@${user.handle}") } },
+    ) { Text(name) }
+}
+
+/** How many observations haven't uploaded, and what they're waiting for. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun UploadsRow(view: ViewModel, shapes: ListItemShapes) {
+    val uploading = view.drafts.any { it.status is DraftStatus.Uploading }
+    val queued = view.drafts.any { it.status is DraftStatus.Queued }
+    SegmentedListItem(
+        shapes = shapes,
+        colors = rowColors(),
+        verticalAlignment = Alignment.CenterVertically,
+        leadingContent = { RowIcon(Icons.Outlined.CloudUpload) },
+        supportingContent = {
+            Text(
+                when {
+                    uploading -> "Uploading"
+                    // Only ones the user hasn't uploaded, or that failed.
+                    !queued -> "Kept on this device until you upload"
+                    !view.online -> "Waiting for a connection"
+                    !view.signedIn -> "Waiting for you to sign in"
+                    else -> "Waiting to upload"
+                },
+            )
+        },
+    ) { Text("${view.drafts.size} not yet uploaded") }
+}
 
 /**
  * Explore's grid size, as a list item that opens a menu of the sizes, the
@@ -224,19 +318,23 @@ private fun GridSizeSetting(
     )
     val current = if (size == GridSize.AUTOMATIC) {
         val width = LocalConfiguration.current.screenWidthDp.dp
-        "Automatic (${size.resolved(width).label} on this screen)"
+        "Automatic (${size.resolved(width).label})"
     } else {
         size.label
     }
     Box(Modifier.fillMaxWidth()) {
-        ListItem(
-            modifier = Modifier.clickable { expanded = true }.semantics {
+        SegmentedListItem(
+            onClick = { expanded = true },
+            shapes = shapes,
+            modifier = Modifier.semantics {
                 role = Role.DropdownList
                 stateDescription = current
             },
-            leadingContent = { Icon(Icons.Outlined.GridView, null) },
-            supportingContent = { Text("$current. You can also pinch the grid.") },
-            shapes = shapes,
+            colors = rowColors(),
+            verticalAlignment = Alignment.CenterVertically,
+            leadingContent = { RowIcon(Icons.Outlined.GridView) },
+            trailingContent = { Icon(Icons.Filled.ArrowDropDown, null) },
+            supportingContent = { Text(current) },
         ) { Text("Grid size") }
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
             DropdownMenuPopup(expanded, onDismissRequest = { expanded = false }) {
