@@ -62,17 +62,23 @@ fun LocationMapScreen(
     ) { padding ->
         val circleColor = MaterialTheme.colorScheme.primary.toArgb()
         Box(Modifier.padding(padding).fillMaxSize()) {
+            val position = LatLng(latitude, longitude)
             MapLibreView(
                 Modifier.fillMaxSize(),
                 style = if (satellite) SATELLITE_STYLE else null,
                 onReady = { map ->
-                    val position = LatLng(latitude, longitude)
                     if (!framed) {
                         map.frame(position, accuracyMeters, 15.0)
                         framed = true
                     }
                     accuracyMeters?.let { map.addAccuracyCircle(position, it, circleColor) }
                     map.addMarker(MarkerOptions().position(position))
+                },
+                update = { map ->
+                    val style = map.style
+                    if (style?.uri == SATELLITE_STYLE) {
+                        accuracyMeters?.let { style.addAccuracyOutline(position, it) }
+                    }
                 },
             )
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {

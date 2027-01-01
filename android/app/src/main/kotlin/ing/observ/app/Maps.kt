@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
@@ -50,6 +51,13 @@ import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
 
 /** The same basemaps the observ.ing website uses. */
 fun mapStyle(dark: Boolean): String {
@@ -132,6 +140,32 @@ fun MapLibreMap.addAccuracyCircle(center: LatLng, meters: Int, color: Int): Poly
             .alpha(0.2f)
             .strokeColor(color),
     )
+
+/** The accuracy outline's source and layer. */
+private const val ACCURACY_OUTLINE = "accuracy-outline"
+
+/** The layer MapLibre draws markers in. */
+private const val MARKER_LAYER = "org.maplibre.annotations.points"
+
+/**
+ * Outline an accuracy circle in white dots, which stand out from imagery where
+ * the circle alone doesn't. It belongs to the style, so each one loaded needs
+ * its own; one that has it keeps it.
+ */
+fun Style.addAccuracyOutline(center: LatLng, meters: Int) {
+    if (getSource(ACCURACY_OUTLINE) != null) return
+    val points = circle(center, meters.toDouble())
+        .map { Point.fromLngLat(it.longitude, it.latitude) }
+    addSource(GeoJsonSource(ACCURACY_OUTLINE, LineString.fromLngLats(points)))
+    val layer = LineLayer(ACCURACY_OUTLINE, ACCURACY_OUTLINE).withProperties(
+        PropertyFactory.lineColor(Color.WHITE),
+        PropertyFactory.lineWidth(3f),
+        // Dashes of no length with round ends are dots.
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        PropertyFactory.lineDasharray(arrayOf(0f, 2f)),
+    )
+    if (getLayer(MARKER_LAYER) != null) addLayerBelow(layer, MARKER_LAYER) else addLayer(layer)
+}
 
 /**
  * Center the camera on [center] at [zoom], or further out if needed to show

@@ -157,6 +157,28 @@ enum AccuracyStyle {
     static let alpha: CGFloat = 0.2
 }
 
+extension MLNStyle {
+    /// Outline `circle` in white dots, which stand out from imagery where the
+    /// circle alone doesn't. It belongs to the style, so each one loaded needs
+    /// its own.
+    func addOutline(of circle: AccuracyCircle) {
+        let source = MLNShapeSource(identifier: "accuracy-outline", shape: circle)
+        addSource(source)
+        let outline = MLNLineStyleLayer(identifier: "accuracy-outline", source: source)
+        outline.lineColor = NSExpression(forConstantValue: UIColor.white)
+        outline.lineWidth = NSExpression(forConstantValue: 3)
+        // Dashes of no length with round ends are dots.
+        outline.lineCap = NSExpression(forConstantValue: "round")
+        outline.lineDashPattern = NSExpression(forConstantValue: [0, 2])
+        // The layer MapLibre draws pins in.
+        if let pins = layer(withIdentifier: "org.maplibre.annotations.points") {
+            insertLayer(outline, below: pins)
+        } else {
+            addLayer(outline)
+        }
+    }
+}
+
 extension MLNMapView {
     /// Center on `center` at `zoomLevel`, or further out if needed to show
     /// all of `circle`.
@@ -266,6 +288,11 @@ struct PointMap: UIViewRepresentable {
             guard !framed else { return }
             framed = true
             mapView.frame(pin, showing: circle, zoomLevel: zoomLevel)
+        }
+
+        func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            guard mapView.styleURL == MapStyle.satellite, let circle else { return }
+            style.addOutline(of: circle)
         }
 
         // A map the user has moved before it finished loading stays where
