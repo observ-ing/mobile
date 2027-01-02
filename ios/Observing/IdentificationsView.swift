@@ -144,7 +144,7 @@ private struct IdentificationRow: View {
     private var status: String? {
         let words = [
             identification.isObservers ? "Observer's ID" : nil,
-            identification.isSuperseded ? "Superseded" : nil,
+            identification.isSuperseded ? "Replaced" : nil,
         ].compactMap(\.self)
         return words.isEmpty ? nil : words.joined(separator: " · ")
     }

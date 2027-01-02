@@ -21,3 +21,5 @@ name: An identification can be confirmed after the observation changes
 - tapOn: Still [Aa]gree
 - assertNotVisible: Date changed after this ID
 - assertNotVisible: Still [Aa]gree
+# By the new one, which says the same.
+- assertVisible: .*Replaced.*

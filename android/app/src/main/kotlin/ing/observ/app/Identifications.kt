@@ -247,7 +247,7 @@ private fun Identification(
                             )
                         }
                         if (identification.isSuperseded) {
-                            Tag("Superseded", colors.surfaceContainerHighest, faint)
+                            Tag("Replaced", colors.surfaceContainerHighest, faint)
                         }
                     }
                 }
